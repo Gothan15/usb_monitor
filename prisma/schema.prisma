@@ -205,7 +205,7 @@ model PendingUnlock {
   unlockedAt   DateTime?
   executedAt   DateTime? // cuándo el agente aplicó el desbloqueo en la PC
   closedAt     DateTime?
-  closeReason  String? // REMOVED | REPLACED
+  closeReason  String? // REMOVED | REPLACED | EXPIRED
   attempts     UnlockAttempt[]
 
   @@index([pcName, status])
