@@ -669,13 +669,42 @@ public sealed class ClientePanel : IDisposable
 
     public async Task<bool> CerrarBloqueoAsync(string? letra, string? serial)
     {
+        var (resultado, _) = await CerrarBloqueoDetalladoAsync(letra, serial)
+            .ConfigureAwait(false);
+        return resultado == ResultadoCierreBloqueo.Confirmado;
+    }
+
+    /// <summary>
+    /// El mismo aviso de cierre, pero SIN resumir la respuesta:
+    /// el panel devuelve cuántas filas cerró («closed», desde la
+    /// PR #234) y ese conteo es la única confirmación de verdad.
+    /// Un «ok» con cero cierres NO es un cierre: la fila sigue
+    /// abierta (o nunca existió) y quien llama decide el
+    /// reintento con PoliticaReintentoCierre, en vez de dar el
+    /// desbloqueo por cerrado y olvidarlo — que era exactamente
+    /// el fallo del «En uso» eterno.
+    /// </summary>
+    public async Task<(ResultadoCierreBloqueo Resultado, int Cerrados)>
+        CerrarBloqueoDetalladoAsync(string? letra, string? serial)
+    {
         var respuesta = await PeticionAsync("POST", "/api/usb-event/pending-close", new SolicitudCierre
         {
             PcName = Configuracion.NombrePc,
             DriveLetter = letra,
             SerialNumber = serial,
         }).ConfigureAwait(false);
-        return IntentarJson<RespuestaBasica>(respuesta) is { Ok: true };
+        var datos = IntentarJson<RespuestaBasica>(respuesta);
+        if (respuesta is not { Estado: 200 } || datos is not { Ok: true })
+            return (ResultadoCierreBloqueo.SinRespuesta, 0);
+        // Un panel anterior a la PR #234 no devuelve el conteo:
+        // su «ok» era la única señal que había y se acepta como
+        // confirmación, para que el agente nuevo siga cerrando
+        // contra paneles viejos.
+        if (datos.Closed is not { } cerrados)
+            return (ResultadoCierreBloqueo.Confirmado, 0);
+        return cerrados > 0
+            ? (ResultadoCierreBloqueo.Confirmado, cerrados)
+            : (ResultadoCierreBloqueo.SinCierres, 0);
     }
 
     /// <summary>

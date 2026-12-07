@@ -14,6 +14,9 @@ import type { Prisma } from "@/generated/prisma/client";
  * no autorizado (ajuste «Capturar evidencia…»): captura de pantalla,
  * ventana en primer plano, procesos y pestañas. Queda guardada
  * colgando del bloqueo (pendingUnlockId) y se ve en Desbloqueos.
+ * Una segunda subida del mismo bloqueo no duplica: actualiza la
+ * imagen de la evidencia existente (la foto diferida que llega
+ * después que el paquete).
  */
 export async function POST(req: Request) {
   try {
@@ -64,6 +67,49 @@ export async function POST(req: Request) {
         { ok: false, error: "El bloqueo indicado no existe" },
         { status: 404 }
       );
+    }
+
+    // Segunda subida del mismo bloqueo: la foto quedó diferida
+    // (sesión bloqueada al conectar) y el paquete subió sin
+    // imagen; cuando la foto por fin se completa, el agente la
+    // sube como un segundo paquete del MISMO bloqueo. En vez de
+    // duplicar la evidencia o rechazarla, se actualiza la que ya
+    // existe: si la subida trae imagen, la imagen (y su huella)
+    // sustituye a la que hubiera — normalmente ninguna — y la
+    // nota nueva, que trae el retraso anotado, sustituye a la
+    // anterior. Sin imagen, es el mismo paquete reintentado y
+    // no se toca nada: la subida es idempotente.
+    const existente = await db.blockEvidence.findFirst({
+      where: { pendingUnlockId: datos.pendingUnlockId },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, nota: true },
+    });
+    if (existente) {
+      if (datos.image) {
+        await db.blockEvidence.update({
+          where: { id: existente.id },
+          data: {
+            image: new Uint8Array(datos.image),
+            imageMime: datos.imageMime,
+            imageSha256: datos.imageSha256,
+            nota: datos.nota ?? existente.nota,
+          },
+        });
+      }
+      broadcastUnlockChange();
+      registrarContactoAgente(
+        bloqueo.pcName,
+        "/api/usb-event/evidence",
+        200
+      );
+      const res = NextResponse.json({
+        ok: true,
+        id: existente.id,
+        message: "Evidencia actualizada",
+        actualizada: true,
+      });
+      res.headers.set("Cache-Control", "no-store");
+      return res;
     }
 
     const evidencia = await db.blockEvidence.create({

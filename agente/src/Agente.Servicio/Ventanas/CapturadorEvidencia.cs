@@ -11,10 +11,12 @@ using USBMonitor.Agente.Core;
 namespace USBMonitor.Agente.Servicio.Ventanas;
 
 /// <summary>
-/// La captura en sí de la foto del momento. Vive en el compañero
-/// porque es el único proceso del agente dentro de la sesión del
-/// usuario: el servicio (sesión 0) no tiene escritorio que
-/// fotografiar.
+/// La captura en sí de la foto del momento. Vive en el vigía de
+/// sesión porque es el proceso del agente dentro de la sesión
+/// del usuario dedicado a la evidencia: el servicio (sesión 0)
+/// no tiene escritorio que fotografiar, y la ventana del
+/// compañero dejó de tener relación con la evidencia en la
+/// 2.2.0.
 ///
 /// Cada pieza va envuelta en su propio intento: si la pantalla no
 /// se deja capturar (escritorio seguro, sesión a medio bloquear),
@@ -46,6 +48,7 @@ internal static class CapturadorEvidencia
             Serial = solicitud.Serial,
             Instancia = solicitud.Instancia,
             BloqueoId = solicitud.BloqueoId,
+            Prioritaria = solicitud.Prioritaria,
             CapturedAt = DateTime.UtcNow.ToString("o"),
         };
         var notas = new List<string>();
@@ -57,7 +60,7 @@ internal static class CapturadorEvidencia
             {
                 // Sin escritorio (lo normal: la sesión está
                 // bloqueada): la foto queda DIFERIDA, no perdida.
-                // El compañero la completa al desbloquear.
+                // El vigía de sesión la completa al desbloquear.
                 paquete.FotoPendiente = true;
                 notas.Add("La pantalla no estaba disponible al conectar el dispositivo.");
             }

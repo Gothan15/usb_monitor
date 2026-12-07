@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   requireAgentAuth: vi.fn(),
   findUnique: vi.fn(),
   create: vi.fn(),
+  findFirst: vi.fn(),
+  update: vi.fn(),
   hit: vi.fn(),
 }));
 
@@ -25,7 +27,11 @@ vi.mock("@/lib/agentAuth", () => ({
 vi.mock("@/lib/db", () => ({
   db: {
     pendingUnlock: { findUnique: mocks.findUnique },
-    blockEvidence: { create: mocks.create },
+    blockEvidence: {
+      create: mocks.create,
+      findFirst: mocks.findFirst,
+      update: mocks.update,
+    },
   },
 }));
 vi.mock("@/lib/rateLimit", () => ({ hit: mocks.hit }));
@@ -144,6 +150,11 @@ describe("POST /api/usb-event/evidence", () => {
     });
     mocks.findUnique.mockResolvedValue({ pcName: "PC-PRUEBAS" });
     mocks.create.mockResolvedValue({ id: "evidencia-1" });
+    // Por defecto no hay evidencia previa del bloqueo: la
+    // subida es la primera y crea. Los casos de segunda subida
+    // lo pisan en su propio test.
+    mocks.findFirst.mockResolvedValue(null);
+    mocks.update.mockResolvedValue({ id: "evidencia-1" });
   });
 
   async function cargarRuta() {
@@ -184,5 +195,54 @@ describe("POST /api/usb-event/evidence", () => {
     expect(datos.computerName).toBe("PC-PRUEBAS");
     expect(datos.pendingUnlockId).toBe("bloqueo-1");
     expect(datos.imageMime).toBe("image/jpeg");
+  });
+
+  it("segunda subida con imagen: actualiza la evidencia existente, no duplica", async () => {
+    // La foto llegó después que el paquete (estaba diferida):
+    // el agente sube un segundo paquete del mismo bloqueo, ya
+    // con imagen, y la ruta la aplica sobre la evidencia que
+    // ya existía en vez de crear otra fila.
+    mocks.findFirst.mockResolvedValue({
+      id: "evidencia-1",
+      nota: "La pantalla no estaba disponible al conectar el dispositivo.",
+    });
+    const { POST } = await cargarRuta();
+    const tardio = {
+      ...paqueteValido(),
+      nota: "La pantalla no estaba disponible al conectar el dispositivo. " +
+        "La foto se capturó al desbloquear la sesión (12 min después del bloqueo).",
+    };
+    const res = await POST(peticion(tardio));
+    expect(res.status).toBe(200);
+    const cuerpo = await res.json();
+    expect(cuerpo.ok).toBe(true);
+    expect(cuerpo.actualizada).toBe(true);
+    expect(cuerpo.id).toBe("evidencia-1");
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.update).toHaveBeenCalledTimes(1);
+    const llamada = mocks.update.mock.calls[0][0];
+    expect(llamada.where).toEqual({ id: "evidencia-1" });
+    expect(llamada.data.imageMime).toBe("image/jpeg");
+    expect(llamada.data.imageSha256).toBe(
+      createHash("sha256").update(JPEG_MINIMO).digest("hex"),
+    );
+    expect(Buffer.from(llamada.data.image)).toEqual(JPEG_MINIMO);
+    expect(llamada.data.nota).toContain("12 min después del bloqueo");
+  });
+
+  it("segunda subida sin imagen: no crea ni pisa la evidencia existente", async () => {
+    // El mismo paquete sin foto, reintentado: la ruta lo da
+    // por bueno contra la evidencia que ya hay, sin duplicar
+    // ni borrar nada.
+    mocks.findFirst.mockResolvedValue({ id: "evidencia-1", nota: null });
+    const { POST } = await cargarRuta();
+    const sinImagen = { ...paqueteValido(), imagenBase64: undefined };
+    const res = await POST(peticion(sinImagen));
+    expect(res.status).toBe(200);
+    const cuerpo = await res.json();
+    expect(cuerpo.ok).toBe(true);
+    expect(cuerpo.id).toBe("evidencia-1");
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
   });
 });

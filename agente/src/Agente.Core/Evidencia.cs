@@ -5,10 +5,12 @@
 //
 // El reparto de papeles, por sesiones: el SERVICIO (sesión 0, sin
 // escritorio) detecta el bloqueo y deja una SOLICITUD en
-// <datos>/evidencia; el COMPAÑERO (sesión del usuario) la recoge,
-// captura — pantalla, ventana en primer plano, procesos y
-// pestañas — y deja el PAQUETE completo en la misma carpeta; el
-// servicio lo sube al panel cuando tiene el id del bloqueo y red.
+// <datos>/evidencia; el VIGÍA DE SESIÓN (proceso sin ventana en la
+// sesión del usuario, desde la 2.2.0; antes era la ventana del
+// compañero) la recoge, captura — pantalla, ventana en primer
+// plano, procesos y pestañas — y deja el PAQUETE completo en la
+// misma carpeta; el servicio lo sube al panel cuando tiene el id
+// del bloqueo y red.
 //
 // Aquí vive solo lo separable de Windows: los DTOs del paquete y
 // el gestor de la carpeta (solicitudes, paquetes, deduplicación y
@@ -40,6 +42,15 @@ public sealed class SolicitudEvidencia
     [JsonPropertyName("bloqueoId")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? BloqueoId { get; set; }
+    /// <summary>
+    /// Captura prioritaria: la respuesta armada para este
+    /// bloqueo es el apagado y la foto tiene que ganar a la
+    /// cuenta atrás, no esperar al ciclo normal del vigía de
+    /// sesión (bloque 3 de la 2.2.0).
+    /// </summary>
+    [JsonPropertyName("prioritaria")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Prioritaria { get; set; }
 }
 
 /// <summary>Un proceso de la sesión en el momento de la captura.</summary>
@@ -104,6 +115,44 @@ public sealed class PaqueteEvidencia
     [JsonPropertyName("imagenBase64")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ImagenBase64 { get; set; }
+    /// <summary>
+    /// Subidas intentadas de verdad (el servicio llegó a llamar
+    /// al panel con este paquete, saliera bien o mal). Es la
+    /// base del descarte por edad del bloque 3 de la 2.2.0: el
+    /// tope de días solo descarta paquetes que YA tuvieron
+    /// intentos con red; uno nunca intentado (la PC lleva una
+    /// semana sin red, el bloqueo sin id aún) se conserva,
+    /// porque su evidencia no ha tenido ni la oportunidad de
+    /// llegar.
+    /// </summary>
+    [JsonPropertyName("intentos")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int Intentos { get; set; }
+    /// <summary>La captura fue prioritaria (la respuesta armada era el apagado).</summary>
+    [JsonPropertyName("prioritaria")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Prioritaria { get; set; }
+}
+
+/// <summary>
+/// La política pura de descarte de paquetes por edad (bloque 3
+/// de la 2.2.0): la edad por sí sola ya no descarta nada — un
+/// paquete solo envejece hacia la papelera si además tuvo
+/// intentos de subida. Sin intentos no hubo red o no hubo id:
+/// la evidencia sigue pudiendo llegar en cuanto la PC vuelva,
+/// y tirarla sería perderla sin haberlo intentado ni una vez.
+/// </summary>
+public static class PoliticaDescarteEvidencia
+{
+    /// <summary>
+    /// ¿Debe descartarse un paquete capturado en `capturadoUtc`
+    /// que hoy sigue sin subir, con el tope de `dias` días?
+    /// Solo si ya tuvo al menos un intento de subida y su edad
+    /// supera el tope.
+    /// </summary>
+    public static bool DebeDescartarse(
+        int intentos, DateTime capturadoUtc, DateTime ahoraUtc, int dias) =>
+        intentos > 0 && ahoraUtc - capturadoUtc > TimeSpan.FromDays(dias);
 }
 
 /// <summary>
@@ -161,7 +210,7 @@ public static class GestorEvidencia
     /// </summary>
     public static bool Solicitar(
         string carpeta, string clave, string? serial, string instanteIso,
-        string instancia = "", string? bloqueoId = null)
+        string instancia = "", string? bloqueoId = null, bool prioritaria = false)
     {
         if (File.Exists(RutaSolicitud(carpeta, clave, instancia)) ||
             File.Exists(RutaPaquete(carpeta, clave, instancia)))
@@ -173,8 +222,37 @@ public static class GestorEvidencia
             Instante = instanteIso,
             Instancia = instancia,
             BloqueoId = bloqueoId,
+            Prioritaria = prioritaria,
         });
         return true;
+    }
+
+    /// <summary>
+    /// Marca como prioritaria la evidencia de una clave: la
+    /// solicitud que aún espere captura y el paquete que ya
+    /// exista (p. ej. con la foto diferida) quedan señalados
+    /// para que el vigía de sesión los atienda por delante del
+    /// ciclo normal y el servicio los suba sin la espera de
+    /// gracia. Lo llama el servicio al armar el apagado: la
+    /// captura tiene que ganar a la cuenta atrás.
+    /// </summary>
+    public static void MarcarPrioritaria(string carpeta, string clave)
+    {
+        foreach (var solicitud in ListarSolicitudes(carpeta))
+        {
+            if (!string.Equals(solicitud.Clave, clave, StringComparison.Ordinal)) continue;
+            if (solicitud.Prioritaria) continue;
+            solicitud.Prioritaria = true;
+            ArchivoJson.EscribirAtomico(
+                RutaSolicitud(carpeta, solicitud.Clave, solicitud.Instancia), solicitud);
+        }
+        foreach (var paquete in ListarPaquetes(carpeta))
+        {
+            if (!string.Equals(paquete.Clave, clave, StringComparison.Ordinal)) continue;
+            if (paquete.Prioritaria) continue;
+            paquete.Prioritaria = true;
+            GuardarPaquete(carpeta, paquete);
+        }
     }
 
     /// <summary>Solicitudes pendientes que el compañero aún no ha capturado.</summary>
@@ -338,29 +416,76 @@ public static class GestorEvidencia
     }
 
     /// <summary>
-    /// Tope por edad: los paquetes que llevan más de `dias`
-    /// sin subir (por la fecha del archivo) se mueven a la
-    /// carpeta de descartadas y se devuelven sus claves. Sin
-    /// esto, un paquete que el panel nunca acepta — o una PC
-    /// que nunca recupera la red — se reintentaría eternamente.
+    /// Tope por edad CON intentos (bloque 3 de la 2.2.0): los
+    /// paquetes que superan `dias` desde su captura Y ya
+    /// tuvieron intentos de subida se mueven a la carpeta de
+    /// descartadas y se devuelven sus claves. Un paquete nunca
+    /// intentado se conserva por viejo que sea (lo acota el
+    /// tope de cantidad): su evidencia no ha tenido ni una
+    /// oportunidad de llegar y la edad, sola, no es motivo
+    /// para perderla — antes este tope tiraba paquetes de PCs
+    /// que pasaban la semana sin red sin haberlos intentado
+    /// ni una vez. La edad se mide desde la captura del
+    /// paquete (su CapturedAt), no desde el archivo: cada
+    /// intento reescribe el paquete y la fecha del archivo
+    /// dejaría de decir la verdad.
     /// </summary>
     public static List<string> AplicarTopeEdad(
         string carpeta, int dias, DateTime ahoraUtc)
     {
         var movidas = new List<string>();
         if (!Directory.Exists(carpeta)) return movidas;
-        var limite = ahoraUtc.AddDays(-dias);
         foreach (var ruta in Directory.EnumerateFiles(carpeta, "*" + SufijoPaquete))
         {
             if (ruta.EndsWith(SufijoSolicitud, StringComparison.OrdinalIgnoreCase)) continue;
-            if (File.GetLastWriteTimeUtc(ruta) >= limite) continue;
             var paquete = ArchivoJson.Leer<PaqueteEvidencia>(ruta);
             if (paquete is null || string.IsNullOrEmpty(paquete.Clave)) continue;
+            var capturado = DateTime.TryParse(paquete.CapturedAt, out var instante)
+                ? instante.ToUniversalTime()
+                : File.GetLastWriteTimeUtc(ruta);
+            if (!PoliticaDescarteEvidencia.DebeDescartarse(
+                    paquete.Intentos, capturado, ahoraUtc, dias))
+                continue;
             if (MoverPaqueteADescartadas(carpeta, paquete.Clave, paquete.Instancia))
                 movidas.Add(paquete.Clave);
         }
         return movidas;
     }
+
+    // ── las fotos diferidas, custodiadas por el vigía ─────────
+    //
+    // Cuando la foto no se pudo hacer (sesión bloqueada), el
+    // paquete queda con FotoPendiente y el servicio puede
+    // subirlo sin ella pasado su tiempo de gracia — y al
+    // subirlo lo BORRA de la carpeta —. Para que la foto aún
+    // pueda completarse en el primer desbloqueo (aunque sea
+    // tras el siguiente arranque, bloque 3 de la 2.2.0), el
+    // vigía de sesión guarda su propia copia del paquete en la
+    // subcarpeta `diferidas`: al desbloquear, completa la foto
+    // sobre la copia y la devuelve a la carpeta principal, y
+    // el servicio la sube como segunda subida del mismo
+    // bloqueo (el panel actualiza la imagen de la evidencia).
+
+    /// <summary>Subcarpeta con las copias de paquetes de foto diferida.</summary>
+    public static string CarpetaDiferidas(string carpeta) =>
+        Path.Combine(carpeta, "diferidas");
+
+    /// <summary>Guarda (o refresca) la copia custodiada de un paquete diferido.</summary>
+    public static void GuardarDiferida(string carpeta, PaqueteEvidencia paquete)
+    {
+        var destino = CarpetaDiferidas(carpeta);
+        Directory.CreateDirectory(destino);
+        ArchivoJson.EscribirAtomico(
+            RutaPaquete(destino, paquete.Clave, paquete.Instancia), paquete);
+    }
+
+    /// <summary>Las copias custodiadas de fotos diferidas aún sin completar.</summary>
+    public static List<PaqueteEvidencia> ListarDiferidas(string carpeta) =>
+        ListarPaquetes(CarpetaDiferidas(carpeta));
+
+    /// <summary>Retira la copia custodiada (foto ya completada o paquete descartado).</summary>
+    public static void BorrarDiferida(string carpeta, string clave, string instancia = "") =>
+        BorrarSiExiste(RutaPaquete(CarpetaDiferidas(carpeta), clave, instancia));
 
     private static void BorrarSiExiste(string ruta)
     {

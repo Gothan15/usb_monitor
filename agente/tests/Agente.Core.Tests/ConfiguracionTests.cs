@@ -57,6 +57,25 @@ public class ConfiguracionTests
     }
 
     [Fact]
+    public void DeteccionNativa_PorDefectoTrueYSoloLaApagaUnNoExplicito()
+    {
+        // Sin la clave: nativa encendida (es la fuente primaria
+        // desde la 2.2.0).
+        var (sinClave, _, _) = Crear("""{"serverHost":"x.local"}""");
+        Assert.True(sinClave.DeteccionNativa);
+        // El ajuste interno de vuelta a WMI: "0", false o "false".
+        var (conCero, _, _) = Crear("""{"deteccionNativa":"0"}""");
+        Assert.False(conCero.DeteccionNativa);
+        var (conFalse, _, _) = Crear("""{"deteccionNativa":false}""");
+        Assert.False(conFalse.DeteccionNativa);
+        var (conTextoFalse, _, _) = Crear("""{"deteccionNativa":"false"}""");
+        Assert.False(conTextoFalse.DeteccionNativa);
+        // Cualquier otra cosa no es un «no»: sigue encendida.
+        var (conUno, _, _) = Crear("""{"deteccionNativa":"1"}""");
+        Assert.True(conUno.DeteccionNativa);
+    }
+
+    [Fact]
     public void ConsolaRegistroVisible_PorDefectoTrueYSeGuarda()
     {
         var (config, app, datos) = Crear("""{"serverHost":"x.local"}""");

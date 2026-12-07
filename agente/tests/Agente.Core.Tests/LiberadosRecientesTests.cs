@@ -1,7 +1,8 @@
 // -*- coding: utf-8 -*-
-// Pruebas de la ventana anti-parpadeo de los liberados: una
-// ausencia breve tras el desbloqueo es la re-enumeración, no
-// una extracción; solo la ausencia larga cierra el desbloqueo.
+// Pruebas de la confirmación corta de los liberados (10 s desde
+// el bloque 1 de la 2.2.0; antes 90 s): una ausencia breve tras
+// el desbloqueo es la re-enumeración, no una extracción; solo
+// la ausencia que supera la confirmación cierra el desbloqueo.
 using USBMonitor.Agente.Core;
 
 namespace Agente.Core.Tests;
@@ -16,8 +17,8 @@ public class LiberadosRecientesTests
     {
         var liberados = new LiberadosRecientes();
         liberados.Marcar("clave-1", Ahora);
-        Assert.True(liberados.SigueVigente("clave-1", Ahora.AddSeconds(10)));
-        Assert.True(liberados.SigueVigente("clave-1", Ahora.AddSeconds(89)));
+        Assert.True(liberados.SigueVigente("clave-1", Ahora.AddSeconds(3)));
+        Assert.True(liberados.SigueVigente("clave-1", Ahora.AddSeconds(9)));
     }
 
     [Fact]
@@ -25,7 +26,7 @@ public class LiberadosRecientesTests
     {
         var liberados = new LiberadosRecientes();
         liberados.Marcar("clave-1", Ahora);
-        Assert.False(liberados.SigueVigente("clave-1", Ahora.AddSeconds(91)));
+        Assert.False(liberados.SigueVigente("clave-1", Ahora.AddSeconds(11)));
         Assert.False(liberados.SigueVigente("clave-otra", Ahora));
     }
 
@@ -34,12 +35,12 @@ public class LiberadosRecientesTests
     {
         var liberados = new LiberadosRecientes();
         liberados.Marcar("vieja", Ahora);
-        liberados.Marcar("nueva", Ahora.AddSeconds(60));
-        var vencidas = liberados.TomarExpiradas(Ahora.AddSeconds(100));
+        liberados.Marcar("nueva", Ahora.AddSeconds(6));
+        var vencidas = liberados.TomarExpiradas(Ahora.AddSeconds(11));
         Assert.Equal(new[] { "vieja" }, vencidas);
         // La retirada es definitiva: no vuelve a salir.
-        Assert.Empty(liberados.TomarExpiradas(Ahora.AddSeconds(100)));
-        Assert.True(liberados.SigueVigente("nueva", Ahora.AddSeconds(100)));
+        Assert.Empty(liberados.TomarExpiradas(Ahora.AddSeconds(11)));
+        Assert.True(liberados.SigueVigente("nueva", Ahora.AddSeconds(11)));
     }
 
     [Fact]

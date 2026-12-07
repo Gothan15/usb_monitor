@@ -63,6 +63,14 @@ internal sealed class RespuestaRegistroBloqueo
 internal sealed class RespuestaBasica
 {
     [JsonPropertyName("ok")] public bool Ok { get; set; }
+    /// <summary>
+    /// Filas cerradas por POST /api/usb-event/pending-close (el
+    /// panel lo devuelve desde la PR #234): cuántos desbloqueos
+    /// abiertos cerró el aviso. Sin este conteo, un «ok» con cero
+    /// cierres era indistinguible de un cierre de verdad y el
+    /// agente daba por cerrado lo que seguía abierto.
+    /// </summary>
+    [JsonPropertyName("closed")] public int? Closed { get; set; }
 }
 
 /// <summary>Respuesta de GET /api/whitelist/check.</summary>
