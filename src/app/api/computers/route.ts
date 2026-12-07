@@ -10,7 +10,7 @@ import { necesitaActualizacion } from "@/lib/versionesAgente";
 import { normalizeComputerName } from "@/lib/utils";
 import {
   EVENTOS_APAGADO,
-  apagadoEnCursoDesdeEvento,
+  resolverApagadoEnCurso,
 } from "@/lib/eventosUsb";
 import {
   ESTADOS_ORDEN_ACTIVA,
@@ -97,24 +97,55 @@ export async function GET(req: Request) {
       reinicioPorEquipo.set(o.computerId, lista);
     }
 
+    // La cuenta atrás de apagado que se sirve al agente, con la
+    // misma cota que aplica la ruta de configuración (10–600 s):
+    // es el plazo tras el cual una cuenta armada ya tuvo que
+    // vencer, y la resolución de abajo lo usa como reloj.
+    const cuentaAtrasSegundos = Math.min(
+      600,
+      Math.max(10, Number(settings.shutdownCountdownSeconds) || 60),
+    );
+
     // ¿Hay una cuenta atrás de apagado corriendo en el equipo?
-    // Se deriva de su ÚLTIMO evento de la familia del apagado:
-    // los eventos se guardan con el nombre normalizado, igual
-    // que las conexiones USB de arriba. Sin evento conocido, no
-    // hay cuenta.
-    const eventosApagado = await db.uSBEvent.findMany({
+    // Mirar solo el último evento de la familia dejaba el
+    // distintivo eterno: cuando la cuenta vence, la PC se apaga
+    // y ningún evento la cierra. Se trae, por equipo, el último
+    // evento de la familia CON su hora y los últimos
+    // SERVICE_START / SERVICE_STOP: la señal del servicio es la
+    // que resuelve el desenlace (ver resolverApagadoEnCurso).
+    // Los eventos se guardan con el nombre normalizado, igual
+    // que las conexiones USB de arriba.
+    const eventosSenal = await db.uSBEvent.findMany({
       where: {
         pcName: { in: computers.map((c) => normalizeComputerName(c.name)) },
-        event: { in: [...EVENTOS_APAGADO] },
+        event: { in: [...EVENTOS_APAGADO, "SERVICE_START", "SERVICE_STOP"] },
       },
       orderBy: { timestamp: "desc" },
-      take: 1000,
-      select: { pcName: true, event: true },
+      take: 2000,
+      select: { pcName: true, event: true, timestamp: true },
     });
-    const ultimoApagadoPorPc = new Map<string, string>();
-    for (const e of eventosApagado) {
-      if (!ultimoApagadoPorPc.has(e.pcName)) {
-        ultimoApagadoPorPc.set(e.pcName, e.event);
+    const ultimoApagadoPorPc = new Map<
+      string,
+      { evento: string; timestamp: Date }
+    >();
+    const ultimoInicioPorPc = new Map<string, Date>();
+    const ultimaParadaPorPc = new Map<string, Date>();
+    for (const e of eventosSenal) {
+      if ((EVENTOS_APAGADO as readonly string[]).includes(e.event)) {
+        if (!ultimoApagadoPorPc.has(e.pcName)) {
+          ultimoApagadoPorPc.set(e.pcName, {
+            evento: e.event,
+            timestamp: e.timestamp,
+          });
+        }
+      } else if (e.event === "SERVICE_START") {
+        if (!ultimoInicioPorPc.has(e.pcName)) {
+          ultimoInicioPorPc.set(e.pcName, e.timestamp);
+        }
+      } else if (e.event === "SERVICE_STOP") {
+        if (!ultimaParadaPorPc.has(e.pcName)) {
+          ultimaParadaPorPc.set(e.pcName, e.timestamp);
+        }
       }
     }
 
@@ -123,15 +154,26 @@ export async function GET(req: Request) {
         (computer.lastSeen != null &&
           ahora - new Date(computer.lastSeen).getTime() <= umbralMs) ||
         presencias?.get(computer.id) === true;
+      const nombreNormalizado = normalizeComputerName(computer.name);
+      const ultimoApagado = ultimoApagadoPorPc.get(nombreNormalizado);
+      const estadoApagado = resolverApagadoEnCurso({
+        ultimoEvento: ultimoApagado?.evento ?? null,
+        ultimoEventoEn: ultimoApagado?.timestamp ?? null,
+        servicioIniciadoEn: ultimoInicioPorPc.get(nombreNormalizado) ?? null,
+        servicioDetenidoEn: ultimaParadaPorPc.get(nombreNormalizado) ?? null,
+        activo,
+        cuentaAtrasSegundos,
+        umbralSilencioMs: umbralMs,
+        ahoraMs: ahora,
+      });
       return {
         ...computer,
         isActive: activo,
         serviceRunning: activo,
         usbConectados:
           usbPorPc.get(normalizeComputerName(computer.name)) ?? 0,
-        apagadoEnCurso: apagadoEnCursoDesdeEvento(
-          ultimoApagadoPorPc.get(normalizeComputerName(computer.name)),
-        ),
+        apagadoEnCurso: estadoApagado.enCurso,
+        apagadaTrasCuentaAtras: estadoApagado.apagadaTrasCuentaAtras,
         reinicioEnCurso: reinicioEnCurso(
           reinicioPorEquipo.get(computer.id) ?? [],
         ),

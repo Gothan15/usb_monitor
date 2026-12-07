@@ -7,6 +7,7 @@ import { registrarContactoAgente } from "@/lib/agentDebug";
 import { logError } from "@/lib/logger";
 import { normalizeComputerName } from "@/lib/utils";
 import { broadcastUsbDevices } from "@/lib/socket";
+import { barrerDesbloqueosDeEquipo } from "@/lib/cierreDesbloqueos";
 
 /**
  * POST /api/usb-event/connected-status
@@ -78,6 +79,9 @@ export async function POST(req: NextRequest) {
       "IMPRESORA",
     ]);
     const porSerial = new Map<string, any>();
+    // Seriales «de verdad» del reporte (sin el sucedáneo AUTO-):
+    // son el conjunto vivo que alimenta el barrido de desbloqueos.
+    const serialesReales = new Set<string>();
     if (Array.isArray(connectedDrives)) {
       for (const drive of connectedDrives) {
         const rawLetter =
@@ -89,6 +93,7 @@ export async function POST(req: NextRequest) {
           typeof drive?.serialNumber === "string"
             ? drive.serialNumber.trim()
             : "";
+        if (rawSerial) serialesReales.add(rawSerial);
         const rawKind =
           typeof drive?.deviceKind === "string"
             ? drive.deviceKind.trim().toUpperCase()
@@ -214,6 +219,24 @@ export async function POST(req: NextRequest) {
 
     if (operations.length) {
       await (db as any).$transaction(operations);
+    }
+
+    // Barrido de desbloqueos: cierra los UNLOCKED cuyo dispositivo
+    // ya no está en el conjunto vivo y los que caducaron. Es la red
+    // que recoge los «En uso» eternos cuando el pending-close del
+    // agente no llega o se pierde. Si el reporte trae dispositivos
+    // pero ninguno con serial, el conjunto no es utilizable (null)
+    // y el barrido no cierra nada por extracción; un conjunto
+    // vacío, en cambio, sí es una foto válida («no hay nada»).
+    // Un fallo del barrido no debe tumbar el reporte de estado.
+    const serialesVivos: Set<string> | null =
+      connectedDrives.length === 0 || serialesReales.size > 0
+        ? serialesReales
+        : null;
+    try {
+      await barrerDesbloqueosDeEquipo(normalizedPcName, serialesVivos, now);
+    } catch (error) {
+      logError("Error en el barrido de desbloqueos", error);
     }
 
     if (cambioDispositivos) {

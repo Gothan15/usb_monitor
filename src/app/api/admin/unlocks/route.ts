@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { requireAuth } from "@/lib/auth";
 import { readAppSettings } from "@/lib/appSettings";
+import { barrerDesbloqueosSinSenal } from "@/lib/cierreDesbloqueos";
 import { logError } from "@/lib/logger";
 
 /**
@@ -19,7 +20,25 @@ export async function GET(req: NextRequest) {
     const resultFilter = searchParams.get("result")?.trim() || null;
     const pcFilter = searchParams.get("pcName")?.trim() || null;
 
-    const [blockedNow, activeUnlocked, history, attempts, computers, settings] =
+    const settings = await readAppSettings();
+
+    // Barrido por ausencia de señal, antes de leer las filas:
+    // un equipo apagado no reporta su connected-status, así que
+    // sus desbloqueos abiertos no los cierra nadie por la vía
+    // normal y la pestaña enseñaría bloqueos eternos de PCs
+    // mudas. Aquí se cierran los de los equipos que superan el
+    // umbral de silencio (con suelo de 10 minutos). Un fallo del
+    // barrido no debe tumbar la lectura de la pestaña.
+    try {
+      await barrerDesbloqueosSinSenal(
+        new Date(),
+        Math.max(settings.silenceThresholdMinutes, 10) * 60 * 1000,
+      );
+    } catch (error) {
+      logError("Error en el barrido por ausencia de señal", error);
+    }
+
+    const [blockedNow, activeUnlocked, history, attempts, computers] =
       await Promise.all([
         db.pendingUnlock.findMany({
           where: { status: "BLOCKED" },
@@ -61,7 +80,6 @@ export async function GET(req: NextRequest) {
           select: { id: true, name: true, ipAddress: true, lastSeen: true, isActive: true },
           orderBy: { name: "asc" },
         }),
-        readAppSettings(),
       ]);
 
     // Captura de evidencia: qué bloqueos tienen foto del momento,

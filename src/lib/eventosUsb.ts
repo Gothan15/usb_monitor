@@ -49,6 +49,99 @@ export function apagadoEnCursoDesdeEvento(
   return codigo === "SHUTDOWN_ARMED" || codigo === "SHUTDOWN_RECOVERED";
 }
 
+/** Las señales que la ruta de Equipos cruza para resolver una cuenta atrás. */
+export interface DatosApagadoEquipo {
+  /** Último evento de la familia del apagado y cuándo ocurrió. */
+  ultimoEvento: string | null;
+  ultimoEventoEn: Date | null;
+  /** Últimos SERVICE_START / SERVICE_STOP del equipo, si los hay. */
+  servicioIniciadoEn: Date | null;
+  servicioDetenidoEn: Date | null;
+  /** ¿El equipo está activo? (señal reciente o presencia viva). */
+  activo: boolean;
+  /** La cuenta atrás servida al agente, ya acotada a 10–600 s. */
+  cuentaAtrasSegundos: number;
+  /** El umbral de silencio de la ruta, en ms. */
+  umbralSilencioMs: number;
+  /** El instante de la lectura, en ms. */
+  ahoraMs: number;
+}
+
+export interface EstadoApagadoEquipo {
+  enCurso: boolean;
+  /**
+   * La cuenta se resolvió porque el equipo se apagó (parada del
+   * servicio sin arranque posterior, o plazo vencido sin señal):
+   * la fila puede pintarse como equipo apagado, no como cuenta
+   * en curso.
+   */
+  apagadaTrasCuentaAtras: boolean;
+}
+
+/**
+ * ¿Sigue en curso la cuenta atrás de un equipo? Mirar solo el
+ * último evento de la familia dejaba el distintivo «Apagado en
+ * curso» eterno: cuando la cuenta llega a su fin, la PC se apaga
+ * y nunca llega un evento que la cierre. La resolución cruza el
+ * armado con la señal del servicio — el agente ES el servicio,
+ * así que su parada sin arranque posterior ES el apagado — y,
+ * de red, con el reloj y la actividad del equipo:
+ *
+ * a) SERVICE_STOP posterior al armado y ningún SERVICE_START
+ *    posterior a esa parada → la PC se apagó.
+ * b) SERVICE_START posterior al armado → la PC volvió a
+ *    encender (la cuenta, si acaso, la resuelve el propio
+ *    agente al reconciliar: RECOVERED u ORPHANED).
+ * c) Plazo de la cuenta vencido y el equipo sin señal → se da
+ *    por apagada (cubre la muerte sin despedida: corte de luz,
+ *    red caída antes de que el STOP pudiera salir).
+ * d) Plazo + umbral de silencio vencidos y el equipo sigue
+ *    activo → la cuenta ya no puede existir en Windows (fue
+ *    abortada fuera del agente, p. ej. un `shutdown /a` manual,
+ *    que ningún evento registra): se resuelve sin marcarla
+ *    como apagada.
+ *
+ * Si el último evento de la familia no arma ni recupera, no hay
+ * cuenta (como siempre). Sin la hora del armado no se puede
+ * probar ningún desenlace y se deja en curso, como hasta ahora.
+ */
+export function resolverApagadoEnCurso(
+  datos: DatosApagadoEquipo,
+): EstadoApagadoEquipo {
+  const sinCuenta: EstadoApagadoEquipo = {
+    enCurso: false,
+    apagadaTrasCuentaAtras: false,
+  };
+  if (!apagadoEnCursoDesdeEvento(datos.ultimoEvento)) return sinCuenta;
+  if (!datos.ultimoEventoEn) {
+    return { enCurso: true, apagadaTrasCuentaAtras: false };
+  }
+  const armadoMs = datos.ultimoEventoEn.getTime();
+  const inicioMs = datos.servicioIniciadoEn?.getTime() ?? null;
+  const paradaMs = datos.servicioDetenidoEn?.getTime() ?? null;
+
+  // a) Parada del servicio tras armar, sin arranque posterior.
+  if (paradaMs !== null && paradaMs > armadoMs) {
+    if (inicioMs === null || inicioMs <= paradaMs) {
+      return { enCurso: false, apagadaTrasCuentaAtras: true };
+    }
+  }
+  // b) Arranque posterior al armado: la PC volvió a encender.
+  if (inicioMs !== null && inicioMs > armadoMs) return sinCuenta;
+
+  const plazoMs = armadoMs + datos.cuentaAtrasSegundos * 1000;
+  // c) Plazo vencido y el equipo no da señales: se apagó.
+  if (datos.ahoraMs > plazoMs && !datos.activo) {
+    return { enCurso: false, apagadaTrasCuentaAtras: true };
+  }
+  // d) Plazo y umbral vencidos con el equipo vivo: la cuenta ya
+  // no puede existir, aunque nadie la cancelara por el agente.
+  if (datos.ahoraMs > plazoMs + datos.umbralSilencioMs && datos.activo) {
+    return sinCuenta;
+  }
+  return { enCurso: true, apagadaTrasCuentaAtras: false };
+}
+
 export function etiquetaEventoUsb(codigo: string | null | undefined): string {
   if (!codigo) return "Evento";
   return ETIQUETAS_EVENTO[codigo.trim().toUpperCase()] ?? codigo;

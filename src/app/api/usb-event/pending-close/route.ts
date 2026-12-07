@@ -46,16 +46,20 @@ export async function POST(req: Request) {
       );
     }
 
+    // La identidad del dispositivo es el SERIAL: si el aviso lo
+    // trae, se cierra por serial aunque la letra haya cambiado
+    // desde el bloqueo; la letra solo es el plan B para avisos
+    // sin serial. Antes, con ambos datos se exigían los dos a la
+    // vez (letra Y serial) y un cambio de letra entre el bloqueo
+    // y la extracción dejaba la fila abierta para siempre: el
+    // «En uso» eterno de la pestaña de Desbloqueos.
     const result = await db.pendingUnlock.updateMany({
       where: {
         pcName: pcName.trim(),
-        ...(hasLetter
-          ? { driveLetter: driveLetter.trim() }
-          : { serialNumber: serialNumber.trim() }),
-        status: { in: ["BLOCKED", "UNLOCKED"] },
-        ...(hasLetter && hasSerial
+        ...(hasSerial
           ? { serialNumber: serialNumber.trim() }
-          : {}),
+          : { driveLetter: driveLetter.trim() }),
+        status: { in: ["BLOCKED", "UNLOCKED"] },
       },
       data: {
         status: "CLOSED",

@@ -6,6 +6,7 @@ import {
   verifyPassword,
 } from "@/lib/auth";
 import { getCurrentDate } from "@/lib/time";
+import { normalizeSerial } from "../whitelist/_helpers";
 import { readAppSettings } from "@/lib/appSettings";
 import { broadcastUnlockChange } from "@/lib/socket";
 import {
@@ -273,6 +274,30 @@ async function handleDeviceUnlock(body: any, pcName: string) {
       },
       { status: 403 }
     );
+  }
+
+  // El snapshot no basta: `whitelisted` es la foto de la lista al
+  // crearse el bloqueo, y si el dispositivo SALIÓ de la lista
+  // después, el desbloqueo se deniega igual — manda la lista
+  // blanca viva, no la foto. La lista se indexa por serial ya
+  // normalizado (así se contrasta en el resto del panel); sin
+  // serial en el bloqueo no hay contraste posible y se respeta
+  // el snapshot, como hasta ahora.
+  if (pending.serialNumber) {
+    const enListaViva = await db.uSBWhitelist.findUnique({
+      where: { serialNumber: normalizeSerial(pending.serialNumber) },
+      select: { id: true },
+    });
+    if (!enListaViva) {
+      await recordAttempt({ ...auditBase, result: "NOT_WHITELISTED" });
+      return NextResponse.json(
+        {
+          authorized: false,
+          message: "USB no listado en la lista blanca: será bloqueado.",
+        },
+        { status: 403 }
+      );
+    }
   }
 
   const user = usernameTried ? await findUser(usernameTried) : null;
