@@ -274,24 +274,34 @@ public class EvidenciaTests
     }
 
     [Fact]
-    public void AplicarTopeEdad_MueveSoloLosPaquetesViejos()
+    public void AplicarTopeEdad_MueveSoloLosViejosConIntentos()
     {
+        // Bloque 3 de la 2.2.0: la edad sola ya no descarta. El
+        // paquete viejo CON intentos de subida se mueve; el
+        // viejo SIN intentos se conserva (nunca tuvo red: su
+        // evidencia aún puede llegar) y el reciente, también.
         var carpeta = CarpetaNueva();
         var ahora = new DateTime(2026, 11, 15, 12, 0, 0, DateTimeKind.Utc);
         GestorEvidencia.GuardarPaquete(carpeta,
-            new PaqueteEvidencia { Clave = Clave, CapturedAt = "2026-11-05T12:00:05Z" });
+            new PaqueteEvidencia
+            {
+                Clave = Clave, CapturedAt = "2026-11-05T12:00:05Z", Intentos = 3,
+            });
         GestorEvidencia.GuardarPaquete(carpeta,
-            new PaqueteEvidencia { Clave = "USB\\VID_0002", CapturedAt = "2026-11-14T12:00:05Z" });
-        // El viejo lleva 10 días en disco; el nuevo, 1.
-        File.SetLastWriteTimeUtc(
-            GestorEvidencia.RutaPaquete(carpeta, Clave), ahora.AddDays(-10));
-        File.SetLastWriteTimeUtc(
-            GestorEvidencia.RutaPaquete(carpeta, "USB\\VID_0002"), ahora.AddDays(-1));
+            new PaqueteEvidencia
+            {
+                Clave = "USB\\VID_0002", CapturedAt = "2026-11-05T12:00:05Z",
+            });
+        GestorEvidencia.GuardarPaquete(carpeta,
+            new PaqueteEvidencia
+            {
+                Clave = "USB\\VID_0003", CapturedAt = "2026-11-14T12:00:05Z", Intentos = 5,
+            });
 
         var movidas = GestorEvidencia.AplicarTopeEdad(carpeta, dias: 7, ahora);
 
         Assert.Equal(new[] { Clave }, movidas);
-        Assert.Single(GestorEvidencia.ListarPaquetes(carpeta));
+        Assert.Equal(2, GestorEvidencia.ListarPaquetes(carpeta).Count);
         Assert.Single(GestorEvidencia.ListarPaquetes(
             GestorEvidencia.CarpetaDescartadas(carpeta)));
     }

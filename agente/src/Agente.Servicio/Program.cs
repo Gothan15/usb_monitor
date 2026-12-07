@@ -10,6 +10,9 @@
 //   configurar   el asistente de configuración, siempre
 //   prompt       el compañero (la ventana de la contraseña); lo
 //                arranca la tarea de inicio de sesión
+//   vigia        el vigía de sesión: proceso SIN ventana que
+//                captura la evidencia en la sesión del usuario;
+//                lo lanza y lo supervisa el servicio (2.2.0)
 //   reiniciar-servicio
 //                para el servicio y lo vuelve a arrancar; lo
 //                lanza el propio agente al recibir la orden
@@ -54,6 +57,12 @@ internal static class Program
             case "prompt":
                 // El compañero configura su propio registro (companero.log).
                 AppVentanas.EjecutarCompanero();
+                return 0;
+
+            case "vigia":
+                // El vigía de sesión configura su propio registro
+                // (vigia.log) y no abre ninguna ventana.
+                VigiaSesion.Ejecutar();
                 return 0;
 
             case "gui":
@@ -235,7 +244,7 @@ internal static class Program
                     return 0;
                 }
                 Console.WriteLine($"Modo no reconocido: {args[0]}");
-                Console.WriteLine("Modos: gui, configurar, prompt, instalar, desinstalar, reiniciar-servicio, restaurar, debug");
+                Console.WriteLine("Modos: gui, configurar, prompt, vigia, instalar, desinstalar, reiniciar-servicio, restaurar, debug");
                 return 1;
         }
     }

@@ -24,6 +24,11 @@ namespace USBMonitor.Agente.Servicio.Ventanas;
 /// sondeo de respaldo de 1 s, para aparecer en cuanto hay un
 /// bloqueo. La validación la hace el servidor a través de
 /// ClientePanel; esta ventana solo presenta el resultado.
+///
+/// La evidencia (la foto del momento) ya NO es cosa de esta
+/// ventana: desde la 2.2.0 la captura el vigía de sesión, un
+/// proceso sin ventana dedicado a ella. Que esta ventana esté
+/// abierta, oculta o cerrada no afecta a la evidencia en nada.
 /// </summary>
 public sealed class CompaneroWindow : Window
 {
@@ -53,8 +58,6 @@ public sealed class CompaneroWindow : Window
     private readonly TextBlock _textoDueno;
 
     private List<BloqueoLocal> _bloqueos = new();
-    private readonly object _lockEvidencias = new();
-    private readonly HashSet<string> _evidenciasTramitadas = new();
     private string _firmaArchivo = string.Empty;
     private string? _claveActual;
     private string? _claveMensaje;
@@ -270,7 +273,6 @@ public sealed class CompaneroWindow : Window
         _temporizador.Tick += async (_, _) =>
         {
             await RevisarArchivoAsync();
-            RevisarSolicitudesEvidencia();
             RevisarApagadoLocal();
             RevisarBloqueoSesion();
         };
@@ -296,8 +298,6 @@ public sealed class CompaneroWindow : Window
             await RevisarArchivoAsync();
             await ConsultarDuenoAsync();
             IniciarVigilanteArchivo();
-            IniciarVigilanteEvidencia();
-            RevisarSolicitudesEvidencia();
             _temporizador.Start();
             _latido.Start();
         };
@@ -310,7 +310,6 @@ public sealed class CompaneroWindow : Window
             _temporizadorEspera.Stop();
             CompaneroPid.Borrar(DatosVentanas.CarpetaDatos);
             _vigilante?.Dispose();
-            _vigilanteEvidencia?.Dispose();
             _cliente.Dispose();
             RegistroVentanas.Info("Ventana del compañero cerrada.");
         };
@@ -355,221 +354,6 @@ public sealed class CompaneroWindow : Window
     private void AlCambiarArchivo(object sender, FileSystemEventArgs e)
     {
         _ = Dispatcher.InvokeAsync(async () => await RevisarArchivoAsync());
-    }
-
-    private FileSystemWatcher? _vigilanteEvidencia;
-
-    /// <summary>
-    /// Vigilante de la carpeta `evidencia`: el servicio deja ahí la
-    /// solicitud de la foto del momento de un bloqueo no autorizado
-    /// y la captura no puede esperar al sondeo de 1 s (la pantalla
-    /// cambia). El sondeo del temporizador queda de respaldo, como
-    /// con pending_local.json.
-    /// </summary>
-    private void IniciarVigilanteEvidencia()
-    {
-        try
-        {
-            var carpeta = GestorEvidencia.Carpeta(Registro.DirectorioDatos);
-            Directory.CreateDirectory(carpeta);
-            _vigilanteEvidencia = new FileSystemWatcher(carpeta)
-            {
-                Filter = "*.solicitud.json",
-                NotifyFilter = NotifyFilters.LastWrite |
-                               NotifyFilters.FileName |
-                               NotifyFilters.Size,
-                EnableRaisingEvents = true,
-            };
-            _vigilanteEvidencia.Created += (_, _) =>
-                _ = Dispatcher.InvokeAsync(RevisarSolicitudesEvidencia);
-        }
-        catch (Exception ex)
-        {
-            RegistroVentanas.Error(
-                "Sin vigilante de la carpeta de evidencia; queda el sondeo.", ex);
-        }
-    }
-
-    /// <summary>
-    /// Recoge las solicitudes nuevas y captura cada una en su
-    /// propio hilo: la ventana de bloqueo no espera a la captura,
-    /// que tarda lo que tarde el escritorio en dejarse fotografiar.
-    /// </summary>
-    private void RevisarSolicitudesEvidencia()
-    {
-        try
-        {
-            var carpeta = GestorEvidencia.Carpeta(Registro.DirectorioDatos);
-            foreach (var solicitud in GestorEvidencia.ListarSolicitudes(carpeta))
-            {
-                // La identidad tramitada es la de la INSTANCIA:
-                // dos bloqueos del mismo dispositivo son dos
-                // fotos, no una.
-                var segura = GestorEvidencia.ClaveArchivo(
-                    solicitud.Clave, solicitud.Instancia);
-                lock (_lockEvidencias)
-                {
-                    if (!_evidenciasTramitadas.Add(segura)) continue;
-                }
-                var pedida = solicitud;
-                _ = Task.Run(() => CapturarEvidencia(pedida));
-            }
-            RevisarFotosDiferidas();
-        }
-        catch (Exception ex)
-        {
-            RegistroVentanas.Error("No se pudo revisar la carpeta de evidencia.", ex);
-        }
-    }
-
-    // Último intento de completar cada foto diferida: no hace
-    // falta reintentarlo en cada sondeo de un segundo.
-    private readonly Dictionary<string, DateTime> _intentosFotoDiferida = new();
-
-    /// <summary>
-    /// Las fotos que quedaron diferidas (la sesión estaba
-    /// bloqueada al capturar): si la sesión ya se desbloqueó,
-    /// la pantalla se deja fotografiar y el paquete se completa
-    /// en su carpeta, a la espera de que el servicio lo suba.
-    /// Solo se intenta con paquetes recientes (10 min): pasado
-    /// ese tiempo, el servicio sube el paquete tal cual.
-    /// </summary>
-    private void RevisarFotosDiferidas()
-    {
-        try
-        {
-            var carpeta = GestorEvidencia.Carpeta(Registro.DirectorioDatos);
-            foreach (var paquete in GestorEvidencia.ListarPaquetes(carpeta))
-            {
-                if (!paquete.FotoPendiente) continue;
-                if (!DateTime.TryParse(paquete.CapturedAt, out var captura)) continue;
-                if (DateTime.UtcNow - captura.ToUniversalTime() >
-                    TimeSpan.FromMinutes(10))
-                    continue;
-                var identidad = GestorEvidencia.ClaveArchivo(
-                    paquete.Clave, paquete.Instancia);
-                lock (_lockEvidencias)
-                {
-                    if (_intentosFotoDiferida.TryGetValue(identidad, out var ultimo) &&
-                        DateTime.UtcNow - ultimo < TimeSpan.FromSeconds(15))
-                        continue;
-                    _intentosFotoDiferida[identidad] = DateTime.UtcNow;
-                }
-                var pendiente = paquete;
-                _ = Task.Run(() => CompletarFotoDiferida(pendiente));
-            }
-        }
-        catch (Exception ex)
-        {
-            RegistroVentanas.Error("No se pudieron revisar las fotos diferidas.", ex);
-        }
-    }
-
-    /// <summary>
-    /// Completa la foto de un paquete diferido: el mismo baile
-    /// que la captura inicial (la ventana se retira un instante
-    /// para no salir en la foto) y el paquete se reescribe en
-    /// su carpeta.
-    /// </summary>
-    private void CompletarFotoDiferida(PaqueteEvidencia paquete)
-    {
-        var estabaVisible = false;
-        try
-        {
-            Dispatcher.Invoke(() =>
-            {
-                estabaVisible = IsVisible;
-                if (estabaVisible) Visibility = Visibility.Hidden;
-            });
-            if (estabaVisible) Thread.Sleep(120);
-
-            if (!CapturadorEvidencia.CompletarFoto(paquete)) return;
-            var carpeta = GestorEvidencia.Carpeta(Registro.DirectorioDatos);
-            // Si el servicio ya subió el paquete y lo borró, no
-            // se resucita: esa evidencia ya llegó al panel.
-            if (!File.Exists(GestorEvidencia.RutaPaquete(
-                    carpeta, paquete.Clave, paquete.Instancia)))
-                return;
-            GestorEvidencia.GuardarPaquete(carpeta, paquete);
-            RegistroVentanas.Info(
-                $"Foto diferida completada para el bloqueo del serial {paquete.Serial}.");
-        }
-        catch (Exception ex)
-        {
-            RegistroVentanas.Error("No se pudo completar la foto diferida.", ex);
-        }
-        finally
-        {
-            if (estabaVisible)
-            {
-                _ = Dispatcher.InvokeAsync(() =>
-                {
-                    if (_bloqueos.Count > 0) RefrescarVentana();
-                });
-            }
-        }
-    }
-
-    /// <summary>
-    /// Captura la foto del momento de un bloqueo y deja el paquete
-    /// en la carpeta para que el servicio lo suba. Si esta ventana
-    /// está en pantalla, se retira un instante antes de la foto:
-    /// la evidencia es el escritorio del usuario, no el aviso. Si
-    /// la captura entera fallara, el paquete sale igual, sin imagen
-    /// y con la nota — el panel prefiere una evidencia parcial a
-    /// ninguna.
-    /// </summary>
-    private void CapturarEvidencia(SolicitudEvidencia solicitud)
-    {
-        var estabaVisible = false;
-        try
-        {
-            Dispatcher.Invoke(() =>
-            {
-                estabaVisible = IsVisible;
-                if (estabaVisible) Visibility = Visibility.Hidden;
-            });
-            if (estabaVisible) Thread.Sleep(120);
-
-            PaqueteEvidencia paquete;
-            try
-            {
-                paquete = CapturadorEvidencia.Capturar(solicitud);
-            }
-            catch (Exception ex)
-            {
-                RegistroVentanas.Error("La captura de evidencia falló.", ex);
-                paquete = new PaqueteEvidencia
-                {
-                    Clave = solicitud.Clave,
-                    Serial = solicitud.Serial,
-                    Instancia = solicitud.Instancia,
-                    BloqueoId = solicitud.BloqueoId,
-                    CapturedAt = DateTime.UtcNow.ToString("o"),
-                    Nota = $"La captura falló en el equipo: {ex.Message}",
-                };
-            }
-
-            var carpeta = GestorEvidencia.Carpeta(Registro.DirectorioDatos);
-            GestorEvidencia.GuardarPaquete(carpeta, paquete);
-            GestorEvidencia.BorrarSolicitud(carpeta, solicitud.Clave, solicitud.Instancia);
-            RegistroVentanas.Info(
-                $"Evidencia capturada para el bloqueo del serial {solicitud.Serial}.");
-        }
-        catch (Exception ex)
-        {
-            RegistroVentanas.Error("No se pudo completar la captura de evidencia.", ex);
-        }
-        finally
-        {
-            if (estabaVisible)
-            {
-                _ = Dispatcher.InvokeAsync(() =>
-                {
-                    if (_bloqueos.Count > 0) RefrescarVentana();
-                });
-            }
-        }
     }
 
     /// <summary>

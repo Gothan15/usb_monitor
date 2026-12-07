@@ -219,6 +219,33 @@ public sealed class Configuracion
             ["consolaRegistroVisible"] = visible ? "1" : "0",
         });
 
+    /// <summary>
+    /// Detección por notificaciones nativas de Windows (bloque 1
+    /// de la 2.2.0): la fuente primaria de eventos de
+    /// dispositivos. Es un AJUSTE INTERNO de server.json
+    /// («deteccionNativa»: "0" la apaga) para volver a la
+    /// detección por WMI si la nativa diera problemas en algún
+    /// equipo, sin reinstalar otra versión: el servicio relee el
+    /// archivo en cada ciclo y el cambio aplica en el acto.
+    /// Cualquier valor que no sea un «no» explícito la mantiene
+    /// encendida.
+    /// </summary>
+    public bool DeteccionNativa
+    {
+        get
+        {
+            if (!Cargar().TryGetValue("deteccionNativa", out var valor))
+                return true;
+            if (valor.ValueKind == JsonValueKind.False) return false;
+            if (valor.ValueKind == JsonValueKind.String)
+            {
+                var texto = valor.GetString()?.Trim().ToLowerInvariant();
+                return texto is not ("0" or "false" or "no");
+            }
+            return true;
+        }
+    }
+
     private string Texto(string clave, string defecto = "")
     {
         if (Cargar().TryGetValue(clave, out var valor) && valor.ValueKind == JsonValueKind.String)

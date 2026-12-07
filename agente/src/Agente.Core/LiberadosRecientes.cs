@@ -1,5 +1,6 @@
 // -*- coding: utf-8 -*-
-// La ventana anti-parpadeo de los dispositivos YA desbloqueados.
+// La confirmación corta de los dispositivos YA desbloqueados
+// (antes «ventana anti-parpadeo» de 90 s; bloque 1 de la 2.2.0).
 //
 // Al liberar un dispositivo, su nodo PnP se reactiva y Windows
 // lo re-enumera: desaparece de la enumeración unos segundos y
@@ -12,15 +13,24 @@
 //
 // La regla: la «extracción» de un dispositivo liberado no se
 // cierra al momento; se anota aquí y solo se da por buena si
-// la ventana (90 s) vence sin que el dispositivo reaparezca.
-// Si reaparece dentro de la ventana, sigue liberado.
+// la confirmación (10 s) vence sin que el dispositivo
+// reaparezca — y aun entonces, el vigía re-comprueba que sigue
+// ausente antes de cerrar. Si reaparece dentro de la ventana,
+// sigue liberado.
+//
+// Eran 90 s cuando la detección colgaba de WMI, cuyos avisos
+// parpadeaban al re-enumerar y había que esperar mucho para
+// creerse una ausencia. Con las notificaciones nativas del
+// núcleo (NotificadorDispositivos) el evento no parpadea: una
+// confirmación corta basta, y un desbloqueo ya no queda minuto
+// y medio en el limbo tras extraer el dispositivo de verdad.
 namespace USBMonitor.Agente.Core;
 
-/// <summary>Anota las extracciones de dispositivos liberados y su ventana de gracia.</summary>
+/// <summary>Anota las extracciones de dispositivos liberados y su confirmación corta.</summary>
 public sealed class LiberadosRecientes
 {
-    /// <summary>Cuánto se espera antes de dar por buena la extracción de un liberado.</summary>
-    public static readonly TimeSpan Ventana = TimeSpan.FromSeconds(90);
+    /// <summary>Cuánto se espera, con una re-comprobación al vencer, antes de dar por buena la extracción de un liberado.</summary>
+    public static readonly TimeSpan Ventana = TimeSpan.FromSeconds(10);
 
     private readonly object _candado = new();
     private readonly Dictionary<string, DateTime> _desde = new();

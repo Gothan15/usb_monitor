@@ -7,9 +7,11 @@
 //   1. reconciliación del diario (lo que un cierre sucio dejó),
 //   2. barrido inicial (lo conectado se bloquea; la red USB presente
 //      queda como línea base y NO se bloquea),
-//   3. recién entonces arrancan los bucles (detección 1,5 s, vigía
-//      5 s, sondeo de desbloqueos 3 s, latido 30 s), el servidor
-//      local :5001 y el latido de depuración del Core.
+//   3. recién entonces arrancan los bucles (detección por
+//      notificaciones nativas con barrido de verificación — o
+//      sondeo WMI si la nativa no está —, vigía 5 s, sondeo de
+//      desbloqueos 3 s, latido 30 s), el servidor local :5001 y
+//      el latido de depuración del Core.
 //
 // Parada ordenada: evento SERVICE_STOP, cola vaciada, TODO
 // restaurado y pending_local.json vacío: el agente no deja huella.
@@ -64,9 +66,26 @@ public sealed class AgenteWorker : BackgroundService
     // la enumeración parpadea justo en las transiciones PnP, que
     // es cuando el vigilante de eventos despierta a este bucle).
     private readonly ControlAusencias _ausencias = new(TimeSpan.FromSeconds(6));
-    // Ventana anti-parpadeo de los ya desbloqueados: su
-    // «extracción» no se cierra hasta que vence sin reaparición.
+    // Confirmación corta de los ya desbloqueados: su
+    // «extracción» no se cierra hasta que vence sin reaparición
+    // y el vigía la re-comprueba (ver LiberadosRecientes).
     private readonly LiberadosRecientes _liberados = new();
+
+    // Cierres de desbloqueo aún no confirmados por el panel
+    // (bloque 2 de la 2.2.0): viven en disco (cierres-bloqueo.json)
+    // y solo salen de la lista cuando el panel confirma con su
+    // conteo «closed»; el vigía los reintenta con espera
+    // creciente (PoliticaReintentoCierre). Antes el aviso de
+    // cierre era de un solo intento y sin comprobación: si se
+    // perdía, la fila quedaba «En uso» para siempre.
+    private readonly object _lockCierres = new();
+    private readonly Dictionary<string, CierreBloqueoPendiente> _cierresSinConfirmar = new();
+    // Bloqueos que este agente registró en el panel y aún no
+    // constan cerrados (bloques-panel.json): la materia prima
+    // de la reconciliación al arrancar — los de dispositivos ya
+    // desconectados se cierran; los vivos los re-registra el
+    // barrido inicial.
+    private readonly Dictionary<string, BloqueRegistradoPanel> _bloquesPanel = new();
 
     // Extracciones vetadas por la guarda anti-parpadeo cuyo
     // aviso YA salió al registro. El veto se repite en cada
@@ -95,6 +114,11 @@ public sealed class AgenteWorker : BackgroundService
     private readonly object _lockEvidencia = new();
     private readonly Dictionary<string, string> _idsBloqueoPanel = new();
     private readonly HashSet<string> _evidenciaSolicitada = new();
+    // Claves cuya evidencia es PRIORITARIA (su bloqueo armó el
+    // apagado): la solicitud nace marcada o se marca la que ya
+    // exista, para que el vigía de sesión la atienda primero y
+    // el paquete suba sin la espera de gracia de la foto.
+    private readonly HashSet<string> _evidenciaPrioritaria = new();
     private readonly HashSet<string> _desbloqueosEjecutados = new();
     private readonly Dictionary<string, (bool Valor, DateTime Marca)> _cacheWhitelist = new();
 
@@ -106,11 +130,24 @@ public sealed class AgenteWorker : BackgroundService
     private int _chequeosSinCompanero;
     private DateTime _ultimoLanzamientoCompanero = DateTime.MinValue;
 
-    // Detección por eventos: Win32_DeviceChangeEvent despierta al
-    // bucle de detección en el acto (conectar/extraer hardware);
-    // sin vigilante disponible, el bucle sondea cada 1,5 s.
+    // Relanzamiento del vigía de sesión (el proceso sin ventana
+    // que captura la evidencia desde la 2.2.0): la misma
+    // supervisión que el compañero, con su propia ficha de vida.
+    private int _chequeosSinVigia;
+    private DateTime _ultimoLanzamientoVigia = DateTime.MinValue;
+
+    // Detección por eventos: las notificaciones NATIVAS de
+    // Windows (NotificadorDispositivos, bloque 1 de la 2.2.0)
+    // despiertan al bucle de detección en el acto; el vigilante
+    // WMI de Win32_DeviceChangeEvent queda como red adicional y
+    // la enumeración, como barrido de verificación. Sin ninguna
+    // señal disponible, el bucle sondea cada 1,5 s.
     private readonly SemaphoreSlim _senalDispositivos = new(0, 1);
     private ManagementEventWatcher? _vigiaDispositivos;
+    private NotificadorDispositivos? _notificador;
+    // El modo de detección que el bucle está aplicando (nativo
+    // o WMI): se anuncia en el registro solo cuando cambia.
+    private bool? _modoNativoVigente;
 
     private DateTime _inicio = DateTime.UtcNow;
     private DateTime _ultimoHash = DateTime.MinValue;
@@ -199,6 +236,27 @@ public sealed class AgenteWorker : BackgroundService
             }
             catch { /* el mapa es una ayuda: sin él se sigue como siempre */ }
 
+            // Los cierres sin confirmar y los bloqueos
+            // registrados en el panel también se recargan de
+            // sus diarios: un cierre que quedó a medias en la
+            // vida anterior del agente se reintenta en esta, no
+            // se olvida con el proceso.
+            try
+            {
+                lock (_lockCierres)
+                {
+                    foreach (var cierre in GestorCierresBloqueo.Cargar(Registro.DirectorioDatos))
+                        _cierresSinConfirmar[cierre.Clave] = cierre;
+                    foreach (var bloque in GestorBloquesPanel.Cargar(Registro.DirectorioDatos))
+                        _bloquesPanel[bloque.Clave] = bloque;
+                }
+            }
+            catch (Exception excCierres)
+            {
+                Log.Error(
+                    $"No se pudieron recargar los cierres pendientes: {excCierres.Message}");
+            }
+
             // Configuración remota inicial y espera de red.
             var remota = await _cliente.ConfigRemotaAsync().ConfigureAwait(false);
             if (remota is not null) _compartida.AplicarRemota(remota);
@@ -250,6 +308,12 @@ public sealed class AgenteWorker : BackgroundService
             // del barrido (adoptar, cancelar la huérfana o
             // registrar la vencida), nunca se ignora.
             ReconciliarApagadoAlArrancar(iniciales);
+            // Y los desbloqueos que el panel tenga abiertos de
+            // vidas anteriores: los de dispositivos que ya no
+            // están conectados se cierran ahora (con la misma
+            // confirmación y reintento que cualquier cierre);
+            // los vivos los re-registra el barrido de la fase 2.
+            await ReconciliarBloqueosAlArrancar(iniciales).ConfigureAwait(false);
 
             // Fase 2: barrido inicial (bloquea lo presente salvo la base).
             foreach (var disp in iniciales.Values)
@@ -277,6 +341,7 @@ public sealed class AgenteWorker : BackgroundService
             _servidorLocal.Iniciar();
             _ = Registro.IniciarLatido(LineaLatido, ct);
             IniciarVigiaDispositivos();
+            IniciarDeteccionNativa();
             Log.Info("Agente v2 en marcha");
 
             await Task.WhenAll(
@@ -306,6 +371,7 @@ public sealed class AgenteWorker : BackgroundService
                 _vigiaDispositivos?.Dispose();
             }
             catch { /* cierre best-effort */ }
+            try { _notificador?.Detener(); } catch { /* cierre best-effort */ }
             try { _servidorLocal?.Detener(); } catch { /* cierre best-effort */ }
             _cliente.Evento(EvParada);
             try
@@ -313,6 +379,24 @@ public sealed class AgenteWorker : BackgroundService
                 _cliente.VaciarColaAsync().Wait(TimeSpan.FromSeconds(5));
             }
             catch { /* sin red en la parada: la cola queda en disco */ }
+            // Último intento de los cierres aún sin confirmar:
+            // los que ni así salgan quedan en su diario en disco
+            // (cierres-bloqueo.json, volcado en cada cambio) y
+            // los recoge la reconciliación del próximo arranque,
+            // con la misma garantía que la cola de eventos.
+            try
+            {
+                ProcesarCierresPendientesAsync(forzar: true)
+                    .Wait(TimeSpan.FromSeconds(8));
+            }
+            catch { /* sin red en la parada: quedan en el diario */ }
+            lock (_lockCierres)
+            {
+                if (_cierresSinConfirmar.Count > 0)
+                    Log.Advertencia(
+                        $"Parada con {_cierresSinConfirmar.Count} cierre(s) de desbloqueo " +
+                        "sin confirmar: quedan en cierres-bloqueo.json para el próximo arranque.");
+            }
             try { _motor.RestaurarTodo(); }
             catch (Exception exc) { Log.Excepcion("Restaurando en la parada", exc); }
             EscribirPendientesLocales(new List<object>());
@@ -354,6 +438,55 @@ public sealed class AgenteWorker : BackgroundService
             Log.Advertencia(
                 $"Sin vigilante de eventos ({exc.Message}): la detección queda por sondeo.");
             _vigiaDispositivos = null;
+        }
+    }
+
+    /// <summary>
+    /// Arranca la detección por notificaciones NATIVAS de
+    /// Windows (bloque 1 de la 2.2.0): RegisterDeviceNotification
+    /// sobre volúmenes y discos, la fuente primaria de eventos.
+    /// Si el ajuste interno de server.json la apaga, ni se
+    /// intenta; si el registro falla en este equipo, queda la
+    /// detección por WMI de siempre. El bucle de detección
+    /// relee el ajuste en cada ciclo: apagarla en server.json
+    /// devuelve el equipo a WMI sin reinstalar ni reiniciar.
+    /// </summary>
+    private void IniciarDeteccionNativa()
+    {
+        if (!_configuracion.DeteccionNativa)
+        {
+            Log.Info(
+                "Detección nativa desactivada por el ajuste interno " +
+                "(deteccionNativa en server.json): la detección queda por WMI.");
+            return;
+        }
+        try
+        {
+            var notificador = new NotificadorDispositivos(() =>
+            {
+                try
+                {
+                    if (_senalDispositivos.CurrentCount == 0)
+                        _senalDispositivos.Release();
+                }
+                catch { /* el servicio se está deteniendo */ }
+            });
+            if (notificador.Iniciar())
+            {
+                _notificador = notificador;
+            }
+            else
+            {
+                notificador.Dispose();
+                Log.Advertencia(
+                    "Las notificaciones nativas no arrancaron: la detección queda por WMI.");
+            }
+        }
+        catch (Exception exc)
+        {
+            Log.Advertencia(
+                $"Sin notificaciones nativas ({exc.Message}): la detección queda por WMI.");
+            _notificador = null;
         }
     }
 
@@ -586,7 +719,7 @@ public sealed class AgenteWorker : BackgroundService
             Log.Info($"Red USB de línea base, sin bloquear: {disp.Nombre}");
             return;
         }
-        // ¿Reaparición dentro de la ventana anti-parpadeo de
+        // ¿Reaparición dentro de la confirmación corta de
         // un dispositivo YA desbloqueado? Al liberarlo, su nodo
         // se reactivó y Windows lo re-enumeró: desapareció unos
         // segundos y ha vuelto. No es una conexión nueva: sigue
@@ -666,6 +799,11 @@ public sealed class AgenteWorker : BackgroundService
         if (!string.IsNullOrEmpty(pid))
         {
             _pendientesRegistrados.Add(disp.Clave);
+            // El bloqueo queda también en el registro de
+            // bloqueos del panel (bloques-panel.json): si este
+            // agente muere antes de cerrarlo, el siguiente lo
+            // encuentra en su reconciliación de arranque.
+            AnotarBloquePanel(disp, pid);
             // El id se guarda también tras la extracción: el
             // paquete de evidencia puede tardar más que el bloqueo.
             lock (_lockEvidencia) _idsBloqueoPanel[disp.Clave] = pid;
@@ -712,16 +850,17 @@ public sealed class AgenteWorker : BackgroundService
     }
 
     /// <summary>
-    /// Deja al compañero la solicitud de la foto del momento de un
-    /// bloqueo fuera de la lista blanca (ajuste del panel, apagado
-    /// por defecto). El servicio no puede capturar nada — sesión 0,
-    /// sin escritorio —: escribe la solicitud en la carpeta
-    /// `evidencia` y el compañero, que vive en la sesión del
-    /// usuario, captura y deja el paquete. Una por BLOQUEO: la
-    /// instancia es el id del bloqueo en el panel si ya consta
-    /// (el registro va antes en AlLlegarAsync) o el instante de
-    /// detección; otro bloqueo del mismo dispositivo crea otra
-    /// solicitud aunque la primera foto siga sin subir.
+    /// Deja al vigía de sesión la solicitud de la foto del
+    /// momento de un bloqueo fuera de la lista blanca (ajuste
+    /// del panel, apagado por defecto). El servicio no puede
+    /// capturar nada — sesión 0, sin escritorio —: escribe la
+    /// solicitud en la carpeta `evidencia` y el vigía de sesión,
+    /// que vive en la sesión del usuario, captura y deja el
+    /// paquete. Una por BLOQUEO: la instancia es el id del
+    /// bloqueo en el panel si ya consta (el registro va antes
+    /// en AlLlegarAsync) o el instante de detección; otro
+    /// bloqueo del mismo dispositivo crea otra solicitud aunque
+    /// la primera foto siga sin subir.
     /// </summary>
     private void SolicitarEvidencia(Dispositivo disp)
     {
@@ -730,20 +869,51 @@ public sealed class AgenteWorker : BackgroundService
         string? bloqueoId;
         lock (_lockEvidencia) _idsBloqueoPanel.TryGetValue(disp.Clave, out bloqueoId);
         var instancia = !string.IsNullOrEmpty(bloqueoId) ? bloqueoId : instante;
+        bool prioritaria;
         lock (_lockEvidencia)
         {
             if (!_evidenciaSolicitada.Add(disp.Clave + "|" + instancia)) return;
+            prioritaria = _evidenciaPrioritaria.Contains(disp.Clave);
         }
         try
         {
             var carpeta = GestorEvidencia.Carpeta(Registro.DirectorioDatos);
             if (GestorEvidencia.Solicitar(
-                    carpeta, disp.Clave, disp.Serial, instante, instancia, bloqueoId))
-                Log.Info($"Evidencia solicitada al compañero: {disp.Nombre} ({disp.Serial})");
+                    carpeta, disp.Clave, disp.Serial, instante, instancia, bloqueoId,
+                    prioritaria))
+                Log.Info($"Evidencia solicitada al vigía de sesión: {disp.Nombre} ({disp.Serial})");
         }
         catch (Exception exc)
         {
             Log.Error($"No se pudo solicitar la evidencia de {disp.Nombre}: {exc.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Marca la evidencia de un dispositivo como PRIORITARIA:
+    /// su bloqueo acaba de armar el apagado y la captura tiene
+    /// que ganar a la cuenta atrás, no competir con el ciclo
+    /// normal del vigía de sesión. Si la solicitud aún no existe
+    /// (la crea SolicitarEvidencia justo después en AlLlegar),
+    /// la clave queda anotada y la solicitud nace marcada; si
+    /// ya existe — o ya hay paquete con la foto diferida —, se
+    /// marca en disco en el acto.
+    /// </summary>
+    private void PriorizarEvidencia(Dispositivo disp)
+    {
+        if (!_compartida.CaptureEvidenceOnNonWhitelisted) return;
+        lock (_lockEvidencia) _evidenciaPrioritaria.Add(disp.Clave);
+        try
+        {
+            GestorEvidencia.MarcarPrioritaria(
+                GestorEvidencia.Carpeta(Registro.DirectorioDatos), disp.Clave);
+            Log.Info(
+                $"Evidencia prioritaria por apagado armado: {disp.Nombre} ({disp.Serial}).");
+        }
+        catch (Exception exc)
+        {
+            Log.Error(
+                $"No se pudo marcar prioritaria la evidencia de {disp.Nombre}: {exc.Message}");
         }
     }
 
@@ -792,16 +962,16 @@ public sealed class AgenteWorker : BackgroundService
             // que sigue a liberarlo (el nodo se reactiva, el
             // dispositivo desaparece unos segundos y vuelve).
             // No se cierra nada todavía: se anota la ausencia y
-            // el vigía cierra el desbloqueo solo si la ventana
-            // vence sin reaparición. Si reaparece, sigue
+            // el vigía cierra el desbloqueo solo si la
+            // confirmación corta vence sin reaparición. Si reaparece, sigue
             // liberado y nadie escribe la contraseña dos veces;
             // y el cierre ya no puede pisar una contraseña que
             // esté llegando («contraseña incorrecta» falsa).
             _liberados.Marcar(clave, DateTime.UtcNow);
             lock (_lockApagado) _clavesDelArranque.Remove(clave);
             Log.Info(
-                $"Extracción de {disp.Nombre} ya liberado: se espera la ventana " +
-                "anti-parpadeo antes de darla por buena.");
+                $"Extracción de {disp.Nombre} ya liberado: se espera la " +
+                "confirmación corta antes de darla por buena.");
             return true;
         }
         _vetosExtraccionAvisados.Remove(clave);
@@ -814,7 +984,7 @@ public sealed class AgenteWorker : BackgroundService
         // registro persistente, pero el bloqueo vivo se olvida.
         lock (_lockRespuesta) _nivelPorClave.Remove(clave);
         DesarmarApagado(clave, disp, "el dispositivo se extrajo");
-        await _cliente.CerrarBloqueoAsync(disp.Letra, disp.Serial).ConfigureAwait(false);
+        await CerrarBloqueoConConfirmacionAsync(disp).ConfigureAwait(false);
         _cliente.Evento(EvDesconectado, disp.Letra, disp.Serial);
         // Como al bloquear: la extracción se anuncia al panel
         // en el momento, no en el siguiente latido.
@@ -824,10 +994,254 @@ public sealed class AgenteWorker : BackgroundService
         // su foto del momento se pide de nuevo (se olvidan todas
         // las instancias pedidas de esta clave).
         lock (_lockEvidencia)
+        {
             _evidenciaSolicitada.RemoveWhere(
                 s => s.StartsWith(clave + "|", StringComparison.Ordinal));
+            _evidenciaPrioritaria.Remove(clave);
+        }
         RefrescarPendientesLocales();
         return true;
+    }
+
+    // ── cierres de desbloqueo con confirmación (bloque 2) ───────
+    // Un cierre no se da por hecho hasta que el panel lo confirma
+    // con su conteo «closed». Si el panel no cierra ninguna fila
+    // o la red falla, el cierre queda anotado en su diario en
+    // disco y el vigía lo reintenta con la espera creciente de
+    // PoliticaReintentoCierre, dejándolo escrito en el registro
+    // en vez de olvidarlo en silencio.
+
+    /// <summary>Vuelca en disco la lista de cierres sin confirmar (con el candado tomado).</summary>
+    private void PersistirCierres()
+    {
+        try
+        {
+            GestorCierresBloqueo.Guardar(
+                Registro.DirectorioDatos, _cierresSinConfirmar.Values.ToList());
+        }
+        catch (Exception exc)
+        {
+            Log.Error($"No se pudo guardar cierres-bloqueo.json: {exc.Message}");
+        }
+    }
+
+    /// <summary>Vuelca en disco el registro de bloqueos del panel (con el candado tomado).</summary>
+    private void PersistirBloquesPanel()
+    {
+        try
+        {
+            GestorBloquesPanel.Guardar(
+                Registro.DirectorioDatos, _bloquesPanel.Values.ToList());
+        }
+        catch (Exception exc)
+        {
+            Log.Error($"No se pudo guardar bloques-panel.json: {exc.Message}");
+        }
+    }
+
+    /// <summary>Anota (o refresca) un bloqueo recién registrado en el panel.</summary>
+    private void AnotarBloquePanel(Dispositivo disp, string idPanel)
+    {
+        lock (_lockCierres)
+        {
+            _bloquesPanel[disp.Clave] = new BloqueRegistradoPanel
+            {
+                Clave = disp.Clave,
+                Letra = disp.Letra,
+                Serial = disp.Serial,
+                Nombre = disp.NombreVisible,
+                IdPanel = idPanel,
+            };
+            PersistirBloquesPanel();
+        }
+    }
+
+    /// <summary>El bloqueo ya consta cerrado en el panel: sale del registro.</summary>
+    private void OlvidarBloquePanel(string clave)
+    {
+        lock (_lockCierres)
+        {
+            if (_bloquesPanel.Remove(clave))
+                PersistirBloquesPanel();
+        }
+    }
+
+    /// <summary>
+    /// Cierra el desbloqueo de un dispositivo extraído, con
+    /// confirmación del panel: anota el cierre en el diario y lo
+    /// intenta al momento; si el panel no lo confirma, el vigía
+    /// lo seguirá reintentando. Los adaptadores de red no tienen
+    /// fila de desbloqueo (su regla es la línea base): su aviso
+    /// sigue siendo el de un solo intento de siempre.
+    /// </summary>
+    private async Task CerrarBloqueoConConfirmacionAsync(Dispositivo disp)
+    {
+        if (disp.Tipo == TipoDispositivo.Red)
+        {
+            await _cliente.CerrarBloqueoAsync(disp.Letra, disp.Serial)
+                .ConfigureAwait(false);
+            return;
+        }
+        CierreBloqueoPendiente cierre;
+        lock (_lockCierres)
+        {
+            if (!_cierresSinConfirmar.TryGetValue(disp.Clave, out var existente))
+            {
+                existente = new CierreBloqueoPendiente
+                {
+                    Clave = disp.Clave,
+                    Letra = disp.Letra,
+                    Serial = disp.Serial,
+                    Nombre = disp.NombreVisible,
+                };
+                _cierresSinConfirmar[disp.Clave] = existente;
+                PersistirCierres();
+            }
+            cierre = existente;
+        }
+        await IntentarCierreAsync(cierre).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Un intento de cierre contra el panel y la contabilidad de
+    /// su resultado: confirmado → el cierre y su bloqueo salen de
+    /// los diarios; «cerré cero» o sin respuesta → se anota el
+    /// fallo, se programa el próximo intento con la espera
+    /// creciente y queda escrito en el registro.
+    /// </summary>
+    private async Task IntentarCierreAsync(CierreBloqueoPendiente cierre)
+    {
+        var (resultado, cerrados) = await _cliente
+            .CerrarBloqueoDetalladoAsync(cierre.Letra, cierre.Serial)
+            .ConfigureAwait(false);
+        var ahora = DateTime.UtcNow;
+        switch (resultado)
+        {
+            case ResultadoCierreBloqueo.Confirmado:
+                lock (_lockCierres)
+                {
+                    _cierresSinConfirmar.Remove(cierre.Clave);
+                    PersistirCierres();
+                }
+                OlvidarBloquePanel(cierre.Clave);
+                if (cierre.FallosTotales > 0)
+                    Log.Info(
+                        $"Cierre de desbloqueo confirmado por el panel " +
+                        $"({cerrados} fila(s)) para {cierre.Nombre} " +
+                        $"({cierre.Serial}) tras {cierre.FallosTotales} intento(s) fallidos.");
+                break;
+            case ResultadoCierreBloqueo.SinCierres:
+                var resuelto = false;
+                lock (_lockCierres)
+                {
+                    cierre.RespuestasCero++;
+                    if (PoliticaReintentoCierre.DarPorCerrado(cierre.RespuestasCero))
+                    {
+                        resuelto = true;
+                        _cierresSinConfirmar.Remove(cierre.Clave);
+                        PersistirCierres();
+                        Log.Advertencia(
+                            "Cierre de desbloqueo dado por resuelto: el panel no " +
+                            $"tiene ninguna fila abierta para {cierre.Nombre} " +
+                            $"({cierre.Serial}) tras {cierre.RespuestasCero} avisos " +
+                            "con «cerré cero» (la cerró el barrido del panel, la " +
+                            "caducidad o un administrador).");
+                    }
+                    else
+                    {
+                        var espera = PoliticaReintentoCierre.EsperaSegundos(cierre.FallosTotales);
+                        cierre.ProximoIntentoUtc = ahora.AddSeconds(espera).ToString("o");
+                        PersistirCierres();
+                        Log.Advertencia(
+                            "Cierre de desbloqueo SIN confirmar: el panel no cerró " +
+                            $"ninguna fila para {cierre.Nombre} ({cierre.Serial}); " +
+                            $"se reintenta en {espera} s.");
+                    }
+                }
+                if (resuelto)
+                    OlvidarBloquePanel(cierre.Clave);
+                break;
+            default: // SinRespuesta
+                lock (_lockCierres)
+                {
+                    cierre.Intentos++;
+                    var espera = PoliticaReintentoCierre.EsperaSegundos(cierre.FallosTotales);
+                    cierre.ProximoIntentoUtc = ahora.AddSeconds(espera).ToString("o");
+                    PersistirCierres();
+                    Log.Advertencia(
+                        "Cierre de desbloqueo SIN confirmar: el panel no respondió " +
+                        $"para {cierre.Nombre} ({cierre.Serial}); " +
+                        $"se reintenta en {espera} s.");
+                }
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Atiende los cierres sin confirmar que ya tocan (o todos,
+    /// con `forzar`, al arrancar y al parar). Lo llama el vigía
+    /// en cada pasada: un cierre perdido ya no depende de que el
+    /// dispositivo vuelva a aparecer para reintentarse.
+    /// </summary>
+    private async Task ProcesarCierresPendientesAsync(bool forzar)
+    {
+        List<CierreBloqueoPendiente> listos;
+        var ahora = DateTime.UtcNow;
+        lock (_lockCierres)
+        {
+            listos = _cierresSinConfirmar.Values
+                .Where(c => forzar || c.ListoParaReintentar(ahora))
+                .ToList();
+        }
+        foreach (var cierre in listos)
+            await IntentarCierreAsync(cierre).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Reconciliación de bloqueos al arrancar (bloque 2): los
+    /// bloqueos que este agente dejó registrados en el panel en
+    /// vidas anteriores y cuyo dispositivo YA no está conectado
+    /// se cierran ahora — su fila llevaba abierta desde que el
+    /// agente anterior murió o el aviso de cierre se perdió —.
+    /// Los que siguen enchufados no se tocan: el barrido inicial
+    /// los re-registra y su ciclo sigue. La decisión pura vive
+    /// en ReconciliacionBloqueos (Core).
+    /// </summary>
+    private async Task ReconciliarBloqueosAlArrancar(
+        IReadOnlyDictionary<string, Dispositivo> iniciales)
+    {
+        List<BloqueRegistradoPanel> registrados;
+        lock (_lockCierres) registrados = _bloquesPanel.Values.ToList();
+        if (registrados.Count == 0) return;
+        var (aCerrar, vivos) = ReconciliacionBloqueos.Clasificar(
+            registrados, iniciales.Keys);
+        if (aCerrar.Count > 0)
+        {
+            lock (_lockCierres)
+            {
+                foreach (var bloque in aCerrar)
+                {
+                    if (_cierresSinConfirmar.ContainsKey(bloque.Clave)) continue;
+                    _cierresSinConfirmar[bloque.Clave] = new CierreBloqueoPendiente
+                    {
+                        Clave = bloque.Clave,
+                        Letra = bloque.Letra,
+                        Serial = bloque.Serial,
+                        Nombre = bloque.Nombre,
+                    };
+                }
+                PersistirCierres();
+            }
+            Log.Info(
+                $"Reconciliación al arrancar: {aCerrar.Count} desbloqueo(s) del panel " +
+                "quedaron abiertos de sesiones anteriores sin su dispositivo " +
+                "conectado; se cierran ahora.");
+            await ProcesarCierresPendientesAsync(forzar: true).ConfigureAwait(false);
+        }
+        if (vivos.Count > 0)
+            Log.Info(
+                $"Reconciliación al arrancar: {vivos.Count} bloqueo(s) registrados " +
+                "siguen conectados; el barrido inicial los re-registra.");
     }
 
     // ── apagado ante dispositivos fuera de la lista blanca ────────
@@ -970,6 +1384,10 @@ public sealed class AgenteWorker : BackgroundService
         // refleja en el diario en disco: si este proceso muere,
         // el siguiente agente hereda la verdad y no una amnesia.
         if (cambio) GuardarDiarioApagado();
+        // Con la cuenta armada (o un causante nuevo en ella), la
+        // evidencia de este dispositivo pasa a prioritaria: la
+        // captura tiene que ganar a la cuenta atrás.
+        if (cambio) PriorizarEvidencia(disp);
         if (armado)
         {
             _cliente.Evento(EvApagadoArmado, disp.Letra, disp.Serial);
@@ -1261,7 +1679,38 @@ public sealed class AgenteWorker : BackgroundService
             {
                 Log.Error($"Bucle de detección: {exc.Message}");
             }
-            if (_vigiaDispositivos is not null)
+            // La espera depende de la fuente de detección
+            // vigente (bloque 1 de la 2.2.0). Con la NATIVA, el
+            // bucle duerme hasta la próxima notificación y el
+            // tope de 30 s es el barrido de VERIFICACIÓN: la
+            // enumeración WMI ya no es la fuente de eventos,
+            // sino la red que reconcilia lo que el agente cree
+            // con lo que hay conectado. El ajuste interno se
+            // relee en cada ciclo: si alguien lo apaga en
+            // server.json, el equipo vuelve a WMI en el acto.
+            var nativa = _notificador is not null && _configuracion.DeteccionNativa;
+            if (_modoNativoVigente != nativa)
+            {
+                _modoNativoVigente = nativa;
+                Log.Info(nativa
+                    ? "Detección en modo NATIVO: notificaciones de Windows como " +
+                      "fuente de eventos; barrido WMI de verificación cada 30 s."
+                    : "Detección en modo WMI: sondeo y vigilante de eventos de siempre.");
+            }
+            if (nativa)
+            {
+                try
+                {
+                    await _senalDispositivos
+                        .WaitAsync(TimeSpan.FromSeconds(30), ct)
+                        .ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+            }
+            else if (_vigiaDispositivos is not null)
             {
                 // Despierta al instante con un evento de hardware;
                 // el tope de 5 s reconcilia por si algún evento se
@@ -1332,30 +1781,58 @@ public sealed class AgenteWorker : BackgroundService
                         .ConfigureAwait(false);
                 }
                 // Cierre diferido de los desbloqueos cuya
-                // ventana anti-parpadeo venció sin reaparición:
+                // confirmación corta venció sin reaparición:
                 // esa ausencia sí era una extracción de verdad,
                 // y ahora se cierra como se cerraba antes al
-                // momento (registro, panel y evento).
+                // momento (registro, panel y evento). Antes de
+                // cerrar, la RE-COMPROBACIÓN del bloque 1 de la
+                // 2.2.0: si el dispositivo volvió a aparecer (su
+                // llegada lo está tratando el bucle de detección)
+                // o su registro ya no consta liberado (se volvió
+                // a bloquear), el cierre se aborta — cerrar por
+                // serial pisaría también la fila del bloqueo
+                // nuevo.
                 foreach (var claveExpirada in _liberados.TomarExpiradas(DateTime.UtcNow))
                 {
                     var regExpirado = _motor.Registro(claveExpirada);
                     if (regExpirado is null) continue;
+                    if (fotoActual.ContainsKey(claveExpirada) ||
+                        regExpirado.Estado != EstadoBloqueo.Liberado)
+                    {
+                        Log.Info(
+                            "Confirmación corta: " +
+                            $"{regExpirado.Dispositivo.Nombre} volvió antes del " +
+                            "cierre diferido; su desbloqueo NO se cierra.");
+                        continue;
+                    }
                     var dispExpirado = regExpirado.Dispositivo;
                     _motor.AlExtraer(claveExpirada);
                     lock (_lockRespuesta) _nivelPorClave.Remove(claveExpirada);
-                    await _cliente.CerrarBloqueoAsync(
-                        dispExpirado.Letra, dispExpirado.Serial).ConfigureAwait(false);
+                    await CerrarBloqueoConConfirmacionAsync(dispExpirado)
+                        .ConfigureAwait(false);
                     _cliente.Evento(EvDesconectado, dispExpirado.Letra, dispExpirado.Serial);
                     await _cliente.VaciarColaAsync().ConfigureAwait(false);
                     _pendientesRegistrados.Remove(claveExpirada);
                     lock (_lockEvidencia)
+                    {
                         _evidenciaSolicitada.RemoveWhere(
                             x => x.StartsWith(claveExpirada + "|", StringComparison.Ordinal));
+                        _evidenciaPrioritaria.Remove(claveExpirada);
+                    }
                     Log.Info(
-                        $"Ventana anti-parpadeo vencida sin reaparición: extracción " +
+                        $"Confirmación corta vencida sin reaparición: extracción " +
                         $"confirmada de {dispExpirado.Nombre}; su desbloqueo queda cerrado.");
                 }
+                // Reintentos de cierres que el panel aún no ha
+                // confirmado (sin red en su momento o «cerré
+                // cero»): cada pasada del vigía atiende los que
+                // ya tocan según la espera creciente de la
+                // política; un cierre no se olvida hasta que el
+                // panel lo confirma.
+                await ProcesarCierresPendientesAsync(forzar: false)
+                    .ConfigureAwait(false);
                 VigilarCompanero();
+                VigilarVigiaSesion();
             }
             catch (Exception exc)
             {
@@ -1387,6 +1864,62 @@ public sealed class AgenteWorker : BackgroundService
         if (DateTime.UtcNow - _ultimoLanzamientoCompanero < TimeSpan.FromSeconds(30)) return;
         _ultimoLanzamientoCompanero = DateTime.UtcNow;
         LanzadorCompanero.IntentarLanzar();
+    }
+
+    /// <summary>
+    /// ¿El vigía de sesión está vivo? Su ficha (VigiaSesionPid)
+    /// manda: el proceso del PID es el vigía que la escribió, o
+    /// no lo es. Sin ficha no hay vigía (es un proceso nuevo de
+    /// la 2.2.0: no hay versión anterior sin ficha que rescatar
+    /// por WMI, como sí pasa con el compañero).
+    /// </summary>
+    private bool VigiaSesionEnMarcha()
+    {
+        var ficha = VigiaSesionPid.Leer();
+        if (ficha is null) return false;
+        try
+        {
+            using var proceso = Process.GetProcessById(ficha.Pid);
+            return VigiaSesionPid.CoincideProceso(
+                ficha,
+                proceso.ProcessName,
+                proceso.SessionId,
+                proceso.StartTime.ToUniversalTime());
+        }
+        catch (ArgumentException)
+        {
+            // No hay proceso con ese PID: ficha de un vigía ya
+            // cerrado sin poder borrarla.
+            return false;
+        }
+        catch (Exception exc)
+        {
+            Log.Debug($"Comprobación por ficha del vigía de sesión falló: {exc.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// El vigía de sesión tiene que estar vivo mientras haya
+    /// sesión de usuario: es quien captura la evidencia y
+    /// completa las fotos diferidas. La misma supervisión que el
+    /// compañero (dos chequeos seguidos sin él, un intento cada
+    /// 30 s como máximo); si su lanzamiento fallara en un
+    /// equipo, la evidencia se comporta como antes de existir
+    /// él — la solicitud sigue quedando en disco —, no peor.
+    /// </summary>
+    private void VigilarVigiaSesion()
+    {
+        if (VigiaSesionEnMarcha())
+        {
+            _chequeosSinVigia = 0;
+            return;
+        }
+        _chequeosSinVigia++;
+        if (_chequeosSinVigia < 2) return;
+        if (DateTime.UtcNow - _ultimoLanzamientoVigia < TimeSpan.FromSeconds(30)) return;
+        _ultimoLanzamientoVigia = DateTime.UtcNow;
+        LanzadorCompanero.IntentarLanzarModo("vigia");
     }
 
     private async Task BucleSondeoAsync(CancellationToken ct)
@@ -1471,16 +2004,20 @@ public sealed class AgenteWorker : BackgroundService
     }
 
     /// <summary>
-    /// Sube al panel los paquetes de evidencia que el compañero
-    /// dejó capturados en la carpeta. Solo cuando consta el id del
-    /// bloqueo en el panel: sin id (el registro aún no salió o no
-    /// hubo red al bloquear) el paquete espera al siguiente ciclo,
-    /// con la misma filosofía que la cola de eventos. Subido =
-    /// borrado. El tope de 20 paquetes protege el disco de una PC
-    /// que pasa mucho tiempo sin red, el tope por edad (7 días)
-    /// saca de la cola lo que ya no subirá, y un rechazo
+    /// Sube al panel los paquetes de evidencia que el vigía de
+    /// sesión dejó capturados en la carpeta. Solo cuando consta
+    /// el id del bloqueo en el panel: sin id (el registro aún no
+    /// salió o no hubo red al bloquear) el paquete espera al
+    /// siguiente ciclo, con la misma filosofía que la cola de
+    /// eventos. Subido = borrado. El tope de 20 paquetes protege
+    /// el disco de una PC que pasa mucho tiempo sin red; el tope
+    /// por edad (7 días) solo descarta paquetes que YA tuvieron
+    /// intentos de subida (bloque 3 de la 2.2.0: la edad sola ya
+    /// no tira evidencia nunca intentada), y un rechazo
     /// permanente del panel manda el paquete a la carpeta de
-    /// descartadas en vez de reintentarlo para siempre.
+    /// descartadas en vez de reintentarlo para siempre. Cada
+    /// intento de verdad queda contado en el propio paquete:
+    /// es la base de ese descarte.
     /// </summary>
     private async Task SubirEvidenciasPendientesAsync()
     {
@@ -1489,8 +2026,8 @@ public sealed class AgenteWorker : BackgroundService
         if (vencidas.Count > 0)
         {
             Log.Advertencia(
-                "Evidencia: paquetes con más de 7 días sin subir " +
-                $"movidos a descartadas ({vencidas.Count}).");
+                "Evidencia: paquetes con más de 7 días y con intentos de " +
+                $"subida movidos a descartadas ({vencidas.Count}).");
         }
         var borradas = GestorEvidencia.AplicarTopePaquetes(carpeta, 20);
         if (borradas.Count > 0)
@@ -1502,10 +2039,16 @@ public sealed class AgenteWorker : BackgroundService
         foreach (var paquete in GestorEvidencia.ListarPaquetes(carpeta))
         {
             // Foto diferida dentro de su ventana de gracia
-            // (5 min): el compañero aún puede completarla al
-            // desbloquear la sesión; subir el paquete ya lo
-            // dejaría sin foto para siempre.
-            if (paquete.FotoPendiente &&
+            // (5 min): el vigía de sesión aún puede completarla
+            // al desbloquear la sesión y el paquete sube ya con
+            // ella. Pasada la gracia sube sin foto, pero la foto
+            // ya no se pierde: el vigía custodia su copia y la
+            // completada llega como segunda subida que el panel
+            // aplica sobre la misma evidencia. Los paquetes
+            // PRIORITARIOS (apagado armado) no esperan ni la
+            // gracia: los datos tienen que salir antes de que la
+            // cuenta atrás llegue a cero.
+            if (paquete.FotoPendiente && !paquete.Prioritaria &&
                 DateTime.TryParse(paquete.CapturedAt, out var captura) &&
                 DateTime.UtcNow - captura.ToUniversalTime() < TimeSpan.FromMinutes(5))
                 continue;
@@ -1531,7 +2074,12 @@ public sealed class AgenteWorker : BackgroundService
                     // El panel lo rechaza para siempre (bloqueo
                     // purgado o id irrecuperable): reintentarlo
                     // solo envenena la cola. A descartadas, con
-                    // constancia en el registro.
+                    // constancia en el registro. El intento queda
+                    // contado en el paquete antes de moverlo: la
+                    // copia de descartadas dice cuántas veces se
+                    // probó.
+                    paquete.Intentos++;
+                    GestorEvidencia.GuardarPaquete(carpeta, paquete);
                     if (GestorEvidencia.MoverPaqueteADescartadas(carpeta, paquete.Clave, paquete.Instancia))
                     {
                         Log.Advertencia(
@@ -1542,7 +2090,11 @@ public sealed class AgenteWorker : BackgroundService
                     }
                     break;
                 default:
-                    // Pasajera: el paquete espera al próximo ciclo.
+                    // Pasajera: el paquete espera al próximo
+                    // ciclo, con el intento contado y guardado
+                    // (es lo que el descarte por edad mira).
+                    paquete.Intentos++;
+                    GestorEvidencia.GuardarPaquete(carpeta, paquete);
                     break;
             }
         }

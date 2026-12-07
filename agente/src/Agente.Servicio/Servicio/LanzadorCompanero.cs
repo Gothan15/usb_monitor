@@ -106,12 +106,21 @@ public static class LanzadorCompanero
     /// sesión de usuario o si Windows rechaza la creación; quien
     /// llama reintenta más tarde, nunca es un error fatal.
     /// </summary>
-    public static bool IntentarLanzar()
+    public static bool IntentarLanzar() => IntentarLanzarModo("prompt");
+
+    /// <summary>
+    /// La misma mecánica para cualquier modo de sesión del
+    /// ejecutable: el compañero («prompt») o el vigía de sesión
+    /// sin ventana («vigia», desde la 2.2.0, el que captura la
+    /// evidencia). El servicio supervisa ambos igual: dos
+    /// chequeos seguidos sin el proceso y un intento cada 30 s.
+    /// </summary>
+    public static bool IntentarLanzarModo(string modo)
     {
         uint sesion = WTSGetActiveConsoleSessionId();
         if (sesion == 0xFFFFFFFF)
         {
-            Log.Debug("Relanzar compañero: no hay sesión de consola activa.");
+            Log.Debug($"Relanzar {modo}: no hay sesión de consola activa.");
             return false;
         }
         if (ProcessIdToSessionId((uint)Environment.ProcessId, out uint propia) &&
@@ -119,13 +128,13 @@ public static class LanzadorCompanero
         {
             // El servicio no está en la sesión 0 (modo debug): el
             // compañero ya puede lanzarse por la vía normal.
-            Log.Debug("Relanzar compañero: el servicio ya está en la sesión activa.");
+            Log.Debug($"Relanzar {modo}: el servicio ya está en la sesión activa.");
             return false;
         }
         if (!WTSQueryUserToken(sesion, out IntPtr tokenUsuario))
         {
             Log.Advertencia(
-                $"Relanzar compañero: WTSQueryUserToken falló (error {Marshal.GetLastWin32Error()}).");
+                $"Relanzar {modo}: WTSQueryUserToken falló (error {Marshal.GetLastWin32Error()}).");
             return false;
         }
 
@@ -138,7 +147,7 @@ public static class LanzadorCompanero
                     SecurityImpersonation, TokenPrimary, out tokenPrimario))
             {
                 Log.Advertencia(
-                    $"Relanzar compañero: DuplicateTokenEx falló (error {Marshal.GetLastWin32Error()}).");
+                    $"Relanzar {modo}: DuplicateTokenEx falló (error {Marshal.GetLastWin32Error()}).");
                 return false;
             }
             CreateEnvironmentBlock(out entorno, tokenPrimario, false);
@@ -149,7 +158,7 @@ public static class LanzadorCompanero
                 Cb = Marshal.SizeOf<StartupInfo>(),
                 Escritorio = @"winsta0\default",
             };
-            var linea = new StringBuilder($"\"{exe}\" prompt");
+            var linea = new StringBuilder($"\"{exe}\" {modo}");
             bool ok = CreateProcessAsUser(
                 tokenPrimario, exe, linea,
                 IntPtr.Zero, IntPtr.Zero, false,
@@ -158,13 +167,13 @@ public static class LanzadorCompanero
             if (!ok)
             {
                 Log.Advertencia(
-                    $"Relanzar compañero: CreateProcessAsUser falló (error {Marshal.GetLastWin32Error()}).");
+                    $"Relanzar {modo}: CreateProcessAsUser falló (error {Marshal.GetLastWin32Error()}).");
                 return false;
             }
             CloseHandle(proceso.Hilo);
             CloseHandle(proceso.Proceso);
             Log.Info(
-                $"Compañero relanzado en la sesión {sesion} (pid {proceso.IdProceso}).");
+                $"Proceso de sesión «{modo}» relanzado en la sesión {sesion} (pid {proceso.IdProceso}).");
             return true;
         }
         finally
