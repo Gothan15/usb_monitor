@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   findMany: vi.fn(),
   updateMany: vi.fn(),
+  equiposFindMany: vi.fn(),
   broadcastUnlockChange: vi.fn(),
 }));
 
@@ -17,6 +18,9 @@ vi.mock("@/lib/db", () => ({
       findMany: mocks.findMany,
       updateMany: mocks.updateMany,
     },
+    computer: {
+      findMany: mocks.equiposFindMany,
+    },
   },
 }));
 vi.mock("@/lib/socket", () => ({
@@ -25,8 +29,11 @@ vi.mock("@/lib/socket", () => ({
 
 import {
   barrerDesbloqueosDeEquipo,
+  barrerDesbloqueosSinSenal,
   clasificarCierresDesbloqueo,
+  clasificarCierresSinSenal,
   GRACIA_DESBLOQUEO_MS,
+  SUELO_SIN_SENAL_MS,
   type FilaDesbloqueoAbierta,
 } from "@/lib/cierreDesbloqueos";
 
@@ -112,24 +119,96 @@ describe("clasificarCierresDesbloqueo", () => {
   });
 });
 
+// ── Una BD en memoria para los barridos ─────────────────────
+// findMany filtra por pcName (exacto o insensible a mayúsculas)
+// y por status (suelto o lista); updateMany cierra las filas
+// que sigan en el status esperado, como el de verdad.
+interface FilaBD {
+  id: string;
+  pcName: string;
+  status: "BLOCKED" | "UNLOCKED" | "CLOSED";
+  serialNumber: string | null;
+  unlockedAt: Date | null;
+  expiresAt: Date;
+  closeReason: string | null;
+  closedAt: Date | null;
+}
+
+let tabla: FilaBD[] = [];
+
+function filaBD(parcial: Partial<FilaBD>): FilaBD {
+  return {
+    id: "bloqueo-1",
+    pcName: "PC-1",
+    status: "UNLOCKED",
+    serialNumber: "SN-123",
+    unlockedAt: new Date(AHORA.getTime() - 10 * 60 * 1000),
+    expiresAt: new Date(AHORA.getTime() + 60 * 60 * 1000),
+    closeReason: null,
+    closedAt: null,
+    ...parcial,
+  };
+}
+
+function instalarFake() {
+  mocks.findMany.mockImplementation(async (args: any) => {
+    const w = args?.where ?? {};
+    return tabla
+      .filter((f) => {
+        if (typeof w.pcName === "string" && f.pcName !== w.pcName) {
+          return false;
+        }
+        if (w.pcName && typeof w.pcName === "object") {
+          const buscado = String(w.pcName.equals).toLowerCase();
+          if (f.pcName.toLowerCase() !== buscado) return false;
+        }
+        if (typeof w.status === "string" && f.status !== w.status) {
+          return false;
+        }
+        if (
+          w.status &&
+          typeof w.status === "object" &&
+          !w.status.in.includes(f.status)
+        ) {
+          return false;
+        }
+        return true;
+      })
+      .map((f) => ({ ...f }));
+  });
+  mocks.updateMany.mockImplementation(async (args: any) => {
+    let count = 0;
+    for (const f of tabla) {
+      if (args.where.id.in.includes(f.id) && f.status === args.where.status) {
+        f.status = "CLOSED";
+        f.closeReason = args.data.closeReason;
+        f.closedAt = args.data.closedAt;
+        count++;
+      }
+    }
+    return { count };
+  });
+}
+
 describe("barrerDesbloqueosDeEquipo", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.updateMany.mockResolvedValue({ count: 1 });
+    tabla = [];
+    instalarFake();
   });
 
   it("cierra en la BD con su motivo y avisa por socket", async () => {
-    mocks.findMany.mockResolvedValue([
-      fila({ id: "fuera" }),
-      fila({ id: "viejo", expiresAt: new Date(AHORA.getTime() - 5000) }),
-      fila({ id: "dentro", serialNumber: "SN-VIVO" }),
-    ]);
+    tabla = [
+      filaBD({ id: "fuera" }),
+      filaBD({ id: "viejo", expiresAt: new Date(AHORA.getTime() - 5000) }),
+      filaBD({ id: "dentro", serialNumber: "SN-VIVO" }),
+    ];
     const res = await barrerDesbloqueosDeEquipo(
       "PC-1",
       new Set(["SN-VIVO"]),
       AHORA,
     );
-    expect(res).toEqual({ retirados: 1, expirados: 1 });
+    expect(res).toEqual({ retirados: 1, expirados: 1, bloqueosCaducados: 0 });
     const llamadas = mocks.updateMany.mock.calls.map((c) => c[0]);
     const porRetiro = llamadas.find((l) => l.data.closeReason === "REMOVED");
     const porCaducidad = llamadas.find((l) => l.data.closeReason === "EXPIRED");
@@ -142,23 +221,150 @@ describe("barrerDesbloqueosDeEquipo", () => {
   });
 
   it("sin nada que cerrar no escribe ni avisa", async () => {
-    mocks.findMany.mockResolvedValue([fila({ serialNumber: "SN-VIVO" })]);
+    tabla = [filaBD({ serialNumber: "SN-VIVO" })];
     const res = await barrerDesbloqueosDeEquipo(
       "PC-1",
       new Set(["SN-VIVO"]),
       AHORA,
     );
-    expect(res).toEqual({ retirados: 0, expirados: 0 });
+    expect(res).toEqual({ retirados: 0, expirados: 0, bloqueosCaducados: 0 });
     expect(mocks.updateMany).not.toHaveBeenCalled();
     expect(mocks.broadcastUnlockChange).not.toHaveBeenCalled();
   });
 
-  it("busca solo los UNLOCKED de ese equipo", async () => {
-    mocks.findMany.mockResolvedValue([]);
+  it("busca los UNLOCKED y los BLOCKED de ese equipo", async () => {
     await barrerDesbloqueosDeEquipo("PC-9", new Set(), AHORA);
-    expect(mocks.findMany.mock.calls[0][0].where).toEqual({
-      pcName: "PC-9",
-      status: "UNLOCKED",
-    });
+    const wheres = mocks.findMany.mock.calls.map((c) => c[0].where);
+    expect(wheres).toContainEqual({ pcName: "PC-9", status: "UNLOCKED" });
+    expect(wheres).toContainEqual({ pcName: "PC-9", status: "BLOCKED" });
+  });
+
+  it("cierra por caducidad los BLOCKED del equipo que reporta", async () => {
+    tabla = [
+      filaBD({
+        id: "bloqueo-viejo",
+        status: "BLOCKED",
+        unlockedAt: null,
+        expiresAt: new Date(AHORA.getTime() - 1000),
+      }),
+      filaBD({
+        id: "bloqueo-vivo",
+        status: "BLOCKED",
+        unlockedAt: null,
+      }),
+    ];
+    const res = await barrerDesbloqueosDeEquipo("PC-1", new Set(), AHORA);
+    expect(res.bloqueosCaducados).toBe(1);
+    const llamadas = mocks.updateMany.mock.calls.map((c) => c[0]);
+    const porCaducidad = llamadas.find(
+      (l) => l.data.closeReason === "EXPIRED" && l.where.status === "BLOCKED",
+    );
+    expect(porCaducidad.where.id.in).toEqual(["bloqueo-viejo"]);
+    expect(tabla.find((f) => f.id === "bloqueo-viejo")?.status).toBe("CLOSED");
+    expect(tabla.find((f) => f.id === "bloqueo-vivo")?.status).toBe("BLOCKED");
+  });
+});
+
+describe("clasificarCierresSinSenal", () => {
+  it("lo caducado va a EXPIRED y lo vigente a OFFLINE", () => {
+    const { expirados, sinSenal } = clasificarCierresSinSenal(
+      [
+        { id: "a", expiresAt: new Date(AHORA.getTime() - 1) },
+        { id: "b", expiresAt: new Date(AHORA.getTime() + 60_000) },
+      ],
+      AHORA,
+    );
+    expect(expirados).toEqual(["a"]);
+    expect(sinSenal).toEqual(["b"]);
+  });
+});
+
+describe("barrerDesbloqueosSinSenal", () => {
+  const UMBRAL_MS = 15 * 60 * 1000;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    tabla = [];
+    instalarFake();
+  });
+
+  it("cierra BLOCKED y UNLOCKED del equipo mudo, cada uno con su motivo", async () => {
+    mocks.equiposFindMany.mockResolvedValue([
+      { name: "PC-1", lastSeen: new Date(AHORA.getTime() - 30 * 60 * 1000) },
+    ]);
+    tabla = [
+      filaBD({ id: "bloqueado", status: "BLOCKED", unlockedAt: null }),
+      filaBD({ id: "en-uso", status: "UNLOCKED" }),
+      filaBD({
+        id: "caducado",
+        status: "UNLOCKED",
+        expiresAt: new Date(AHORA.getTime() - 1000),
+      }),
+    ];
+    const res = await barrerDesbloqueosSinSenal(AHORA, UMBRAL_MS);
+    expect(res).toEqual({ equipos: 1, expirados: 1, sinSenal: 2 });
+    expect(tabla.find((f) => f.id === "bloqueado")?.closeReason).toBe(
+      "OFFLINE",
+    );
+    expect(tabla.find((f) => f.id === "en-uso")?.closeReason).toBe("OFFLINE");
+    expect(tabla.find((f) => f.id === "caducado")?.closeReason).toBe(
+      "EXPIRED",
+    );
+    expect(tabla.every((f) => f.status === "CLOSED")).toBe(true);
+    expect(mocks.broadcastUnlockChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("no toca las filas de un equipo con señal reciente", async () => {
+    mocks.equiposFindMany.mockResolvedValue([
+      { name: "PC-1", lastSeen: new Date(AHORA.getTime() - 60 * 1000) },
+    ]);
+    tabla = [filaBD({ id: "en-uso" })];
+    const res = await barrerDesbloqueosSinSenal(AHORA, UMBRAL_MS);
+    expect(res).toEqual({ equipos: 0, expirados: 0, sinSenal: 0 });
+    expect(tabla[0].status).toBe("UNLOCKED");
+    expect(mocks.updateMany).not.toHaveBeenCalled();
+    expect(mocks.broadcastUnlockChange).not.toHaveBeenCalled();
+  });
+
+  it("respeta el suelo de 10 minutos aunque el umbral pedido sea menor", async () => {
+    // Equipo mudo desde hace 7 minutos: con un umbral de 5 se
+    // cerraría, pero el suelo de 10 lo protege; a los 11 ya no.
+    mocks.equiposFindMany.mockResolvedValue([
+      { name: "PC-1", lastSeen: new Date(AHORA.getTime() - 7 * 60 * 1000) },
+    ]);
+    tabla = [filaBD({ id: "en-uso" })];
+    const res = await barrerDesbloqueosSinSenal(AHORA, 5 * 60 * 1000);
+    expect(res.equipos).toBe(0);
+    expect(tabla[0].status).toBe("UNLOCKED");
+
+    mocks.equiposFindMany.mockResolvedValue([
+      {
+        name: "PC-1",
+        lastSeen: new Date(AHORA.getTime() - SUELO_SIN_SENAL_MS - 60 * 1000),
+      },
+    ]);
+    const res2 = await barrerDesbloqueosSinSenal(AHORA, 5 * 60 * 1000);
+    expect(res2.equipos).toBe(1);
+    expect(tabla[0].status).toBe("CLOSED");
+  });
+
+  it("un equipo que nunca dio señales cuenta como mudo", async () => {
+    mocks.equiposFindMany.mockResolvedValue([
+      { name: "PC-1", lastSeen: null },
+    ]);
+    tabla = [filaBD({ id: "en-uso" })];
+    const res = await barrerDesbloqueosSinSenal(AHORA, UMBRAL_MS);
+    expect(res.equipos).toBe(1);
+    expect(tabla[0].closeReason).toBe("OFFLINE");
+  });
+
+  it("casa las filas aunque el nombre difiera en mayúsculas", async () => {
+    mocks.equiposFindMany.mockResolvedValue([
+      { name: "pc-1", lastSeen: new Date(AHORA.getTime() - 30 * 60 * 1000) },
+    ]);
+    tabla = [filaBD({ id: "en-uso", pcName: "PC-1" })];
+    const res = await barrerDesbloqueosSinSenal(AHORA, UMBRAL_MS);
+    expect(res.sinSenal).toBe(1);
+    expect(tabla[0].status).toBe("CLOSED");
   });
 });

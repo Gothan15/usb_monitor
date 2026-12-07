@@ -587,6 +587,12 @@ export function UnlocksTab({ pcInicial = "" }: { pcInicial?: string }) {
                             · extraído
                           </span>
                         )}
+                        {p.closeReason === "OFFLINE" && (
+                          <span className="text-muted-foreground">
+                            {" "}
+                            · equipo sin señal
+                          </span>
+                        )}
                       </td>
                       <td className={tdClass}>
                         {p.unlockedAt
