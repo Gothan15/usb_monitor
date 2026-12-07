@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { promises as fs } from "fs";
 import path from "path";
 import { requireAgentAuth } from "@/lib/agentAuth";
-import { readAppSettings } from "@/lib/appSettings";
+import { booleanosParaAgente, readAppSettings } from "@/lib/appSettings";
 import { registrarContactoAgente } from "@/lib/agentDebug";
 import { logError } from "@/lib/logger";
 import { db } from "@/lib/db";
@@ -176,11 +176,17 @@ export async function GET(req: Request) {
       }));
     }
 
+    // El agente sigue recibiendo los dos booleanos de siempre,
+    // derivados del selector único del panel: su formato no
+    // cambia y no necesita actualización para este ajuste.
+    const respuestaAgente = booleanosParaAgente(
+      settings.nonWhitelistedAction,
+    );
     const res = NextResponse.json({
       ok: true,
       startupNetworkDelay,
-      lockSessionOnInsert: settings.lockSessionOnInsert,
-      shutdownOnNonWhitelisted: settings.shutdownOnNonWhitelisted,
+      lockSessionOnInsert: respuestaAgente.lockSessionOnInsert,
+      shutdownOnNonWhitelisted: respuestaAgente.shutdownOnNonWhitelisted,
       shutdownEscalationEnabled: settings.shutdownEscalationEnabled,
       shutdownCountdownSeconds,
       captureEvidenceOnNonWhitelisted:
