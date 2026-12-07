@@ -3,7 +3,12 @@ import fs from "fs/promises";
 import path from "path";
 import { db as prisma } from "@/lib/db";
 import { requireAuth } from "@/lib/auth";
-import { DEFAULT_SETTINGS, invalidarCacheAjustes } from "@/lib/appSettings";
+import {
+  DEFAULT_SETTINGS,
+  derivarAccionNoListado,
+  esAccionNoListado,
+  invalidarCacheAjustes,
+} from "@/lib/appSettings";
 
 const SETTINGS_PATH = path.join(process.cwd(), "config", "app_settings.json");
 
@@ -22,6 +27,10 @@ export async function GET() {
       ...DEFAULT_SETTINGS,
       startup_network_delay: settings.startup_network_delay ?? 15,
       ...settings,
+      // Migración al vuelo: si el archivo es de antes del selector
+      // único de respuesta, el panel recibe el modo derivado de
+      // los booleanos viejos y no el «none» por defecto.
+      nonWhitelistedAction: derivarAccionNoListado(settings),
     });
   } catch (error) {
     console.error("GET /api/settings error:", error);
@@ -46,7 +55,15 @@ export async function POST(req: Request) {
     }
 
     const newSettings = { ...currentSettings, ...body };
-    
+
+    // Migración del selector único: cuando el modo nuevo ya
+    // manda en lo guardado, los booleanos viejos salen del
+    // archivo para que no quede una segunda fuente de verdad.
+    if (esAccionNoListado(newSettings.nonWhitelistedAction)) {
+      delete newSettings.lockSessionOnInsert;
+      delete newSettings.shutdownOnNonWhitelisted;
+    }
+
     await fs.mkdir(path.dirname(SETTINGS_PATH), { recursive: true });
     await fs.writeFile(SETTINGS_PATH, JSON.stringify(newSettings, null, 2), "utf-8");
 

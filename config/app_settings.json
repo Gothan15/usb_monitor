@@ -1,8 +1,7 @@
 {
   "passwordUnlockEnabled": true,
   "offlineEmergencyEnabled": true,
-  "lockSessionOnInsert": false,
-  "shutdownOnNonWhitelisted": false,
+  "nonWhitelistedAction": "none",
   "shutdownCountdownSeconds": 60,
   "captureEvidenceOnNonWhitelisted": true,
   "silenceThresholdMinutes": 5

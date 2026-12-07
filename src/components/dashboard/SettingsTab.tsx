@@ -31,6 +31,9 @@ import {
   ChevronDown,
   HelpCircle,
   Package,
+  Ban,
+  LogOut,
+  Power,
 } from "lucide-react";
 import {
   Collapsible,
@@ -54,15 +57,38 @@ function formatoTamano(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1).replace(".", ",")} MB`;
 }
 
+/**
+ * Respuesta única ante un dispositivo fuera de la lista blanca:
+ * el selector de tres estados que sustituye a los interruptores
+ * separados de bloquear sesión y de apagar.
+ */
+type AccionNoListado = "none" | "lockSession" | "shutdown";
+
 interface UnlockSettings {
   passwordUnlockEnabled: boolean;
   offlineEmergencyEnabled: boolean;
-  lockSessionOnInsert: boolean;
-  shutdownOnNonWhitelisted: boolean;
+  nonWhitelistedAction: AccionNoListado;
   shutdownEscalationEnabled: boolean;
   shutdownCountdownSeconds: number;
   captureEvidenceOnNonWhitelisted: boolean;
   silenceThresholdMinutes: number;
+}
+
+// El modo llega ya migrado desde /api/settings; la derivación
+// desde los booleanos viejos queda como red de seguridad por si
+// una respuesta antigua trajera solo aquellos. Manda el más
+// severo: apagado > cierre de sesión > nada.
+function accionDesdeDatos(data: Record<string, any>): AccionNoListado {
+  if (
+    data.nonWhitelistedAction === "none" ||
+    data.nonWhitelistedAction === "lockSession" ||
+    data.nonWhitelistedAction === "shutdown"
+  ) {
+    return data.nonWhitelistedAction;
+  }
+  if (data.shutdownOnNonWhitelisted === true) return "shutdown";
+  if (data.lockSessionOnInsert === true) return "lockSession";
+  return "none";
 }
 
 const SECCIONES = [
@@ -226,8 +252,7 @@ export function SettingsTab() {
   const [unlock, setUnlock] = useState<UnlockSettings>({
     passwordUnlockEnabled: true,
     offlineEmergencyEnabled: true,
-    lockSessionOnInsert: false,
-    shutdownOnNonWhitelisted: false,
+    nonWhitelistedAction: "none",
     shutdownEscalationEnabled: false,
     shutdownCountdownSeconds: 60,
     captureEvidenceOnNonWhitelisted: false,
@@ -299,8 +324,7 @@ export function SettingsTab() {
         const unlockCargado = {
           passwordUnlockEnabled: data.passwordUnlockEnabled ?? true,
           offlineEmergencyEnabled: data.offlineEmergencyEnabled ?? true,
-          lockSessionOnInsert: data.lockSessionOnInsert ?? false,
-          shutdownOnNonWhitelisted: data.shutdownOnNonWhitelisted ?? false,
+          nonWhitelistedAction: accionDesdeDatos(data),
           shutdownEscalationEnabled: data.shutdownEscalationEnabled ?? false,
           shutdownCountdownSeconds: data.shutdownCountdownSeconds ?? 60,
           captureEvidenceOnNonWhitelisted:
@@ -614,37 +638,80 @@ export function SettingsTab() {
                 onCheckedChange={(v) => setUnlock({ ...unlock, offlineEmergencyEnabled: v })}
               />
             </div>
-            <div className="flex items-center justify-between gap-4 py-5">
-              <div>
-                <Label>Bloquear la sesión al conectar un USB</Label>
-                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                  Si el USB no está en la lista blanca, además de bloquear
-                  el dispositivo cierra la sesión de Windows. Con un USB
-                  autorizado no se cierra: su dueño desbloquea con su
-                  contraseña. Desactivado por defecto.
-                </p>
+            <div className="py-5">
+              <Label>Respuesta ante un dispositivo fuera de la lista blanca</Label>
+              <p className="mt-1 max-w-2xl text-xs leading-relaxed text-muted-foreground">
+                Qué hace el equipo cliente, además de bloquear el
+                dispositivo, cuando se inserta uno que no está en la
+                lista blanca. Con un USB autorizado no pasa nada de
+                esto: su dueño desbloquea con su contraseña. El
+                apagado se cancela si el dispositivo se extrae o se
+                desbloquea a tiempo, y no se aplica a lo que ya
+                estaba conectado al arrancar el servicio. Desactivado
+                por defecto.
+              </p>
+              <div
+                className="mt-3 flex flex-wrap gap-3"
+                role="radiogroup"
+                aria-label="Respuesta ante un dispositivo fuera de la lista blanca"
+              >
+                {(
+                  [
+                    {
+                      valor: "none",
+                      titulo: "No activado",
+                      detalle: "Solo se bloquea el dispositivo",
+                      Icono: Ban,
+                    },
+                    {
+                      valor: "lockSession",
+                      titulo: "Cierre de sesión",
+                      detalle: "Se bloquea y se cierra la sesión de Windows",
+                      Icono: LogOut,
+                    },
+                    {
+                      valor: "shutdown",
+                      titulo: "Apagado completo",
+                      detalle: "Se bloquea y el equipo se apaga tras la cuenta atrás",
+                      Icono: Power,
+                    },
+                  ] as const
+                ).map(({ valor, titulo, detalle, Icono }) => {
+                  const activa = unlock.nonWhitelistedAction === valor;
+                  return (
+                    <button
+                      key={valor}
+                      type="button"
+                      role="radio"
+                      aria-checked={activa}
+                      onClick={() =>
+                        setUnlock({ ...unlock, nonWhitelistedAction: valor })
+                      }
+                      className={
+                        activa
+                          ? "flex min-w-[220px] items-start gap-3 border border-[var(--acero)] bg-primary/[0.05] px-4 py-3.5 text-left"
+                          : "flex min-w-[220px] items-start gap-3 border border-border px-4 py-3.5 text-left transition-colors hover:border-muted-foreground/50"
+                      }
+                    >
+                      <Icono
+                        className={
+                          activa
+                            ? "mt-0.5 size-5 shrink-0 text-[var(--acero)]"
+                            : "mt-0.5 size-5 shrink-0 text-muted-foreground"
+                        }
+                      />
+                      <span>
+                        <span className="block text-sm font-semibold text-foreground">
+                          {titulo}
+                        </span>
+                        <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
+                          {detalle}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
-              <Switch
-                checked={unlock.lockSessionOnInsert}
-                onCheckedChange={(v) => setUnlock({ ...unlock, lockSessionOnInsert: v })}
-              />
-            </div>
-            <div className="flex items-center justify-between gap-4 py-5">
-              <div>
-                <Label>Apagar el equipo si el dispositivo no está en la lista blanca</Label>
-                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                  Al insertar un dispositivo fuera de la lista blanca, el
-                  equipo cliente inicia una cuenta atrás y se apaga,
-                  con el tiempo que definas abajo. Se cancela si el dispositivo se extrae o se
-                  desbloquea a tiempo, y no se aplica a lo que ya estaba
-                  conectado al arrancar el servicio. Desactivado por
-                  defecto.
-                </p>
-              </div>
-              <Switch
-                checked={unlock.shutdownOnNonWhitelisted}
-                onCheckedChange={(v) => setUnlock({ ...unlock, shutdownOnNonWhitelisted: v })}
-              />
             </div>
             <div className="flex items-center justify-between gap-4 py-5">
               <div>
@@ -657,13 +724,13 @@ export function SettingsTab() {
                   la sesión y a la tercera se arma la cuenta atrás de
                   apagado. El historial de cada dispositivo se olvida
                   si entra en la lista blanca. Solo tiene efecto con
-                  el apagado de arriba activado. Desactivado por
-                  defecto.
+                  la respuesta de arriba en «Apagado completo».
+                  Desactivado por defecto.
                 </p>
               </div>
               <Switch
                 checked={unlock.shutdownEscalationEnabled}
-                disabled={!unlock.shutdownOnNonWhitelisted}
+                disabled={unlock.nonWhitelistedAction !== "shutdown"}
                 onCheckedChange={(v) => setUnlock({ ...unlock, shutdownEscalationEnabled: v })}
               />
             </div>
@@ -695,7 +762,7 @@ export function SettingsTab() {
                   min={10}
                   max={600}
                   value={unlock.shutdownCountdownSeconds}
-                  disabled={!unlock.shutdownOnNonWhitelisted}
+                  disabled={unlock.nonWhitelistedAction !== "shutdown"}
                   onChange={(event) =>
                     setUnlock({ ...unlock, shutdownCountdownSeconds: Number(event.target.value) || 60 })
                   }
