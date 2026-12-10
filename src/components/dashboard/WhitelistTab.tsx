@@ -1,7 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { motion } from "framer-motion";
+import { AlertTriangle, ShieldCheck, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -36,6 +44,61 @@ interface CreatePayload {
   serialNumber: string;
   label?: string;
   notes?: string;
+}
+
+// Serial corto para la fila: principio y final del serial, con
+// el completo en el tooltip. La fila no necesita el serial
+// entero para reconocerse, y así no se come el ancho.
+function serialCorto(serial: string) {
+  const limpio = serial.trim();
+  if (limpio.length <= 14) return limpio;
+  return `${limpio.slice(0, 8)}…${limpio.slice(-4)}`;
+}
+
+/**
+ * Confirmación de quitar un serial, en su sitio (una franja
+ * de la propia fila, sin ventana): advierte de que el
+ * dispositivo volverá a bloquearse al conectarse. La usan la
+ * fila de escritorio y la de móvil.
+ */
+function FranjaConfirmarQuitar({
+  nombre,
+  borrando,
+  onConfirmar,
+  onCancelar,
+}: {
+  nombre: string;
+  borrando: boolean;
+  onConfirmar: () => void;
+  onCancelar: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-3 border border-destructive/40 bg-destructive/5 px-3 py-2.5">
+      <AlertTriangle className="size-4 shrink-0 text-destructive" />
+      <p className="min-w-0 flex-1 text-sm text-foreground">
+        ¿Quitar {nombre} de la lista blanca? El dispositivo
+        volverá a bloquearse en cuanto se conecte.
+      </p>
+      <Button
+        type="button"
+        size="sm"
+        disabled={borrando}
+        onClick={onConfirmar}
+        className="bg-rose-600 hover:bg-rose-700"
+      >
+        {borrando ? "Eliminando..." : "Eliminar"}
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        disabled={borrando}
+        onClick={onCancelar}
+      >
+        Cancelar
+      </Button>
+    </div>
+  );
 }
 
 // Campos por los que busca el campo de búsqueda. Constante de
@@ -78,6 +141,9 @@ export function WhitelistTab({
   const [formError, setFormError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  // Serial que está en el paso de confirmar su baja, con la
+  // franja de confirmación abierta en su propia fila.
+  const [confirmandoId, setConfirmandoId] = useState<string | null>(null);
 
   // Seriales de los dispositivos conectados ahora mismo, para
   // el desplegable del campo de serial del alta: elegir en vez
@@ -265,6 +331,7 @@ export function WhitelistTab({
     try {
       setDeletingId(id);
       await onDelete(id);
+      setConfirmandoId(null);
     } catch (error: any) {
       setFormError(error?.message || "No se pudo eliminar el serial");
     } finally {
@@ -519,21 +586,35 @@ export function WhitelistTab({
                     <span>
                       Autor: {entry.createdBy?.username || "Sistema"}
                     </span>
+                    {/* Eliminar: solo icono, como en el resto
+                        de tablas del panel. */}
                     <Button
-                      size="sm"
+                      type="button"
+                      size="icon"
                       variant="ghost"
-                      onClick={() => handleDelete(entry.id)}
+                      onClick={() => setConfirmandoId(entry.id)}
                       disabled={isDeleting}
-                      className="text-destructive hover:text-destructive"
+                      aria-label={`Eliminar ${entry.label || entry.serialNumber} de la lista blanca`}
+                      title="Eliminar de la lista blanca"
+                      className="size-10 text-destructive hover:text-destructive"
                     >
-                      {isDeleting && (
-                        <span className="mr-2 inline-flex">
-                          <Spinner size={14} />
-                        </span>
+                      {isDeleting ? (
+                        <Spinner size={16} />
+                      ) : (
+                        <Trash2 className="size-5" />
                       )}
-                      Eliminar
                     </Button>
                   </div>
+                  {confirmandoId === entry.id && (
+                    <div className="mt-3">
+                      <FranjaConfirmarQuitar
+                        nombre={entry.label || entry.serialNumber}
+                        borrando={isDeleting}
+                        onConfirmar={() => void handleDelete(entry.id)}
+                        onCancelar={() => setConfirmandoId(null)}
+                      />
+                    </div>
+                  )}
                 </article>
               );
             })
@@ -546,21 +627,18 @@ export function WhitelistTab({
             <TableHeader>
               <TableRow>
                 <TableHead className="text-muted-foreground">
-                  Serial
+                  Dispositivo
                 </TableHead>
                 <TableHead className="text-muted-foreground">
-                  Alias
+                  Alcance
                 </TableHead>
                 <TableHead className="text-muted-foreground">
-                  Notas
+                  Alta
                 </TableHead>
                 <TableHead className="text-muted-foreground">
-                  Creado
+                  Estado
                 </TableHead>
-                <TableHead className="text-muted-foreground">
-                  Autor
-                </TableHead>
-                <TableHead className="text-muted-foreground text-right">
+                <TableHead className="w-[8.5rem] text-right text-muted-foreground">
                   Acciones
                 </TableHead>
               </TableRow>
@@ -569,7 +647,7 @@ export function WhitelistTab({
               {loading ? (
                 <TableRow>
                   <TableCell
-                    colSpan={6}
+                    colSpan={5}
                     className="py-6 text-center text-muted-foreground"
                   >
                     Cargando whitelist...
@@ -578,7 +656,7 @@ export function WhitelistTab({
               ) : entries.length === 0 ? (
                 <TableRow>
                   <TableCell
-                    colSpan={6}
+                    colSpan={5}
                     className="py-6 text-center text-muted-foreground"
                   >
                     No hay dispositivos registrados. Agrega uno usando el
@@ -586,62 +664,106 @@ export function WhitelistTab({
                   </TableCell>
                 </TableRow>
               ) : (
-                paginatedEntries.map((entry) => (
-                  <TableRow key={entry.id}>
-                    <TableCell>
-                      <span className="flex items-center gap-2.5">
-                        {onBulkDelete && (
-                          <RowCheckbox
-                            checked={bulk.selected.has(entry.id)}
-                            onChange={() => bulk.toggle(entry.id)}
-                            label={`Seleccionar ${entry.serialNumber}`}
-                          />
-                        )}
-                        <span className="text-sm">
-                          <SerialCopiable serial={entry.serialNumber} />
-                        </span>
-                      </span>
-                    </TableCell>
-                    <TableCell>
-                      {entry.label ? (
-                        <span className="font-display text-[15px] font-bold text-foreground">
-                          {entry.label}
-                        </span>
-                      ) : (
-                        <span className="text-muted-foreground/60">—</span>
-                      )}
-                    </TableCell>
-                    <TableCell className="max-w-[280px] text-sm text-muted-foreground">
-                      {entry.notes || (
-                        <span className="text-muted-foreground/60">
-                          Sin notas
-                        </span>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground tabular-nums">
-                      {formatDateTime(entry.createdAt)}
-                    </TableCell>
-                    <TableCell className="text-xs font-medium text-muted-foreground">
-                      {entry.createdBy?.username || "Sistema"}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => handleDelete(entry.id)}
-                        disabled={deletingId === entry.id}
-                        className="text-destructive hover:text-destructive"
-                      >
-                        {deletingId === entry.id && (
-                          <span className="mr-2 inline-flex">
-                            <Spinner size={16} />
+                paginatedEntries.map((entry) => {
+                  const isDeleting = deletingId === entry.id;
+                  return (
+                    <Fragment key={entry.id}>
+                      <TableRow>
+                        {/* Dispositivo: el alias como nombre, el
+                            serial corto debajo y las notas como
+                            línea menor si las hay. */}
+                        <TableCell>
+                          <span className="flex items-center gap-2.5">
+                            {onBulkDelete && (
+                              <RowCheckbox
+                                checked={bulk.selected.has(entry.id)}
+                                onChange={() => bulk.toggle(entry.id)}
+                                label={`Seleccionar ${entry.serialNumber}`}
+                              />
+                            )}
+                            <span className="min-w-0">
+                              <span className="font-display block truncate text-[15px] font-bold text-foreground">
+                                {entry.label || "Sin alias"}
+                              </span>
+                              <span
+                                className="mt-0.5 block font-mono text-xs text-muted-foreground"
+                                title={entry.serialNumber}
+                              >
+                                {serialCorto(entry.serialNumber)}
+                              </span>
+                              {entry.notes && (
+                                <span className="mt-0.5 block max-w-[280px] truncate text-xs text-muted-foreground/80">
+                                  {entry.notes}
+                                </span>
+                              )}
+                            </span>
                           </span>
-                        )}
-                        Eliminar
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))
+                        </TableCell>
+                        {/* La lista blanca es global: cada alta
+                            vale para todos los equipos. */}
+                        <TableCell className="text-sm text-muted-foreground">
+                          Todos los equipos
+                        </TableCell>
+                        {/* Alta: fecha y autor apilados, como
+                            las fechas de la fila de Equipos. */}
+                        <TableCell>
+                          <span className="block text-sm tabular-nums text-foreground">
+                            {formatDateTime(entry.createdAt)}
+                          </span>
+                          <span className="mt-0.5 block text-xs text-muted-foreground">
+                            por {entry.createdBy?.username || "Sistema"}
+                          </span>
+                        </TableCell>
+                        <TableCell>
+                          <span className="inline-flex items-center gap-1 border border-emerald-600/50 px-1.5 py-0.5 text-[0.6875rem] font-semibold text-emerald-700 dark:text-emerald-500">
+                            <ShieldCheck className="size-3.5" />
+                            Permitido
+                          </span>
+                        </TableCell>
+                        {/* Acciones: la misma caja fija de
+                            136 px que Equipos, con la papelera
+                            como único icono de la fila. */}
+                        <TableCell>
+                          <div className="flex w-[8.5rem] items-center justify-end">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => setConfirmandoId(entry.id)}
+                              disabled={isDeleting}
+                              aria-label={`Eliminar ${entry.label || entry.serialNumber} de la lista blanca`}
+                              aria-expanded={confirmandoId === entry.id}
+                              title="Eliminar de la lista blanca"
+                              className="size-10 text-destructive hover:text-destructive"
+                            >
+                              {isDeleting ? (
+                                <Spinner size={16} />
+                              ) : (
+                                <Trash2 className="size-5" />
+                              )}
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                      {/* Confirmación en su sitio: una fila
+                          franja bajo el asiento, sin ventana. */}
+                      {confirmandoId === entry.id && (
+                        <TableRow>
+                          <TableCell colSpan={5} className="p-0">
+                            <FranjaConfirmarQuitar
+                              nombre={entry.label || entry.serialNumber}
+                              borrando={isDeleting}
+                              onConfirmar={() =>
+                                void handleDelete(entry.id)
+                              }
+                              onCancelar={() => setConfirmandoId(null)}
+                            />
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </Fragment>
+                  );
+                })
               )}
             </TableBody>
           </Table>

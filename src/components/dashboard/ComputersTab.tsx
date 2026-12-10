@@ -16,8 +16,13 @@ import {
 import {
   AlertTriangle,
   ArrowUpCircle,
+  Check,
   KeyRound,
+  OctagonX,
+  RotateCw,
   Router,
+  Trash2,
+  Usb,
   Wifi,
 } from "lucide-react";
 import { HttpError } from "@/lib/http";
@@ -37,7 +42,7 @@ import {
 import { useTableSort } from "@/hooks/useTableSort";
 import { useBusqueda } from "@/hooks/useBusqueda";
 import { CampoBusqueda } from "@/components/shared/CampoBusqueda";
-import { USBDevicesSheet } from "./USBDevicesSheet";
+import { UsbEnFila } from "./UsbEnFila";
 import { Spinner } from "@/components/ui/spinner";
 import { InstallTaskDialog } from "./InstallTaskDialog";
 import { CredentialDialog } from "./CredentialDialog";
@@ -54,9 +59,15 @@ interface Props {
 
 // Columnas de la tabla de equipos: la cabecera y cada fila
 // comparten esta rejilla para que los valores queden alineados
-// en columnas en vez de apilados dentro de la fila.
+// en columnas en vez de apilados dentro de la fila. La columna
+// de servicio es la píldora de ancho fijo (148 px) y la de
+// acciones la caja fija de iconos (136 px): con anchos que no
+// dependen del texto, la fila no se corre ni se aplasta cuando
+// un estado cambia (al reiniciar, por ejemplo). «Última
+// conexión» y «Registro» comparten una sola columna apilada,
+// y ese hueco va al nombre del equipo, que ya no se corta.
 const GRID =
-  "md:grid md:grid-cols-[1.75rem_minmax(10rem,1.15fr)_7.5rem_minmax(17rem,1.6fr)_10rem_10rem_2.5rem_minmax(15rem,auto)] md:items-center md:gap-x-5";
+  "md:grid md:grid-cols-[1.75rem_minmax(10rem,1.2fr)_9.25rem_minmax(15rem,1.5fr)_minmax(11rem,0.9fr)_8.5rem] md:items-center md:gap-x-5";
 
 const COLUMNAS_ORDEN: { key: keyof Computer; label: string }[] = [
   { key: "name", label: "Nombre" },
@@ -71,23 +82,51 @@ const COLUMNAS_ORDEN: { key: keyof Computer; label: string }[] = [
 // identidad de esta lista.
 const CAMPOS_BUSQUEDA: readonly (keyof Computer)[] = ["name", "ipAddress"];
 
-/** Estado como palabra precedida de un punto de color. */
-function PalabraEstado({
-  activo,
-  children,
+/**
+ * El estado del servicio como píldora de ancho fijo (148 px,
+ * la columna entera): el estado «Reiniciando», con su ruleta,
+ * vive DENTRO de la píldora, así que al reiniciar ninguna
+ * columna se desplaza ni se aplasta. El dato sale de la señal
+ * del agente (GET /api/computers lo deriva de lastSeen): el
+ * agente ES el servicio.
+ */
+function PildoraServicio({
+  computer,
+  reiniciando,
 }: {
-  activo: boolean;
-  children: React.ReactNode;
+  computer: Computer;
+  reiniciando: boolean;
 }) {
   return (
-    <span className="inline-flex items-center gap-2 text-sm text-foreground">
-      <span
-        className={cn(
-          "size-1.5 shrink-0 rounded-full",
-          activo ? "bg-emerald-500" : "bg-muted-foreground/40",
-        )}
-      />
-      {children}
+    <span
+      className={cn(
+        "inline-flex w-[9.25rem] items-center gap-2 border px-2.5 py-1.5 text-sm",
+        reiniciando
+          ? "border-[var(--acero)]/60 text-[var(--acero)]"
+          : computer.isActive
+            ? "border-border text-foreground"
+            : "border-border text-muted-foreground",
+      )}
+    >
+      {reiniciando ? (
+        <Spinner size={14} />
+      ) : (
+        <span
+          className={cn(
+            "size-1.5 shrink-0 rounded-full",
+            computer.isActive
+              ? "bg-emerald-500"
+              : "bg-muted-foreground/40",
+          )}
+        />
+      )}
+      <span className="truncate">
+        {reiniciando
+          ? "Reiniciando"
+          : computer.isActive
+            ? "En ejecución"
+            : "Sin señal"}
+      </span>
     </span>
   );
 }
@@ -181,10 +220,15 @@ export function ComputersTab({ computers, loading, onDelete, onBulkDelete }: Pro
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<Computer | null>(null);
-  const [selectedComputer, setSelectedComputer] = useState<Computer | null>(
-    null,
-  );
+  // La eliminación se confirma en la propia fila (una franja
+  // bajo sus celdas), sin ventana modal: aquí va el equipo que
+  // está en ese paso, si lo hay.
+  const [confirmandoEliminarId, setConfirmandoEliminarId] = useState<
+    string | null
+  >(null);
+  // Equipo cuya franja de USB conectados está desplegada en su
+  // fila (riel de pastillas + detalle), si la hay.
+  const [usbAbiertoId, setUsbAbiertoId] = useState<string | null>(null);
 
   const { sortedData, sortConfig, requestSort } =
     useTableSort<Computer>(computers);
@@ -348,19 +392,22 @@ export function ComputersTab({ computers, loading, onDelete, onBulkDelete }: Pro
     return filtrados.slice(start, start + pageSize);
   }, [filtrados, page, pageSize]);
 
-  const handleConfirmDelete = useCallback(async () => {
-    if (!onDelete || !pendingDelete) return;
+  const handleConfirmDelete = useCallback(
+    async (computer: Computer) => {
+      if (!onDelete) return;
 
-    try {
-      setDeletingId(pendingDelete.id);
-      await onDelete(pendingDelete.id);
-      setPendingDelete(null);
-    } catch (error) {
-      console.error("Error al eliminar computadora", error);
-    } finally {
-      setDeletingId(null);
-    }
-  }, [onDelete, pendingDelete]);
+      try {
+        setDeletingId(computer.id);
+        await onDelete(computer.id);
+        setConfirmandoEliminarId(null);
+      } catch (error) {
+        console.error("Error al eliminar computadora", error);
+      } finally {
+        setDeletingId(null);
+      }
+    },
+    [onDelete],
+  );
 
   // El botón del token vive fuera de la lista: tiene que verse
   // también sin equipos, porque el diálogo es justamente la vía
@@ -482,19 +529,28 @@ export function ComputersTab({ computers, loading, onDelete, onBulkDelete }: Pro
                 Versión del agente
               </span>
               <span className="smallcaps text-muted-foreground/70">
-                Última conexión
+                Conexión · Registro
               </span>
-              <span className="smallcaps text-muted-foreground/70">Registro</span>
-              <span className="smallcaps text-muted-foreground/70">USB</span>
-              <span />
+              <span className="smallcaps text-right text-muted-foreground/70">
+                Acciones
+              </span>
             </li>
             {paginatedComputers.map((computer) => {
               const canViewUsb = computer.isActive;
               const eliminando = deletingId === computer.id;
+              // El reinicio manda en la fila: vive en la píldora
+              // de servicio y en la barra de progreso del borde,
+              // sin tocar el ancho de ninguna columna.
+              const reiniciandoFila =
+                Boolean(computer.reinicioEnCurso) ||
+                reiniciandoIds.has(computer.id);
+              const usbAbierto = usbAbiertoId === computer.id;
+              const confirmandoEliminar =
+                confirmandoEliminarId === computer.id;
               return (
                 <li
                   key={computer.id}
-                  className={`flex flex-col gap-3 py-4 ${GRID} md:gap-y-0`}
+                  className={`relative flex flex-col gap-3 py-4 ${GRID} md:gap-y-0`}
                 >
                   {onBulkDelete && (
                     <div>
@@ -516,17 +572,50 @@ export function ComputersTab({ computers, loading, onDelete, onBulkDelete }: Pro
                     </p>
                   </div>
 
-                  {/* Servicio: una sola palabra con punto. El dato
-                      sale de la señal del agente (GET /api/computers
-                      lo deriva de lastSeen): el agente ES el
-                      servicio. Antes había además un «Servicio: 200
-                      OK / Sin respuesta» de una sonda al :5001 que
-                      nunca podía responder — era el mismo dato dos
-                      veces y una de las dos mentía. */}
-                  <div>
-                    <PalabraEstado activo={computer.isActive}>
-                      {computer.isActive ? "En ejecución" : "Sin señal"}
-                    </PalabraEstado>
+                  {/* Servicio: la píldora de ancho fijo. Antes
+                      había además un «Servicio: 200 OK / Sin
+                      respuesta» de una sonda al :5001 que nunca
+                      podía responder — era el mismo dato dos
+                      veces y una de las dos mentía. Bajo la
+                      píldora, la cuenta atrás de apagado en curso
+                      con su botón de detener (solo icono). */}
+                  <div className="flex w-[9.25rem] flex-col items-start gap-1.5">
+                    <PildoraServicio
+                      computer={computer}
+                      reiniciando={reiniciandoFila}
+                    />
+                    {computer.apagadoEnCurso && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="inline-flex items-center border border-rose-600/60 px-1.5 py-0.5 text-[0.6875rem] font-semibold text-rose-700 dark:text-rose-500">
+                          Apagado en curso
+                        </span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          disabled={
+                            deteniendoId === computer.id ||
+                            apagadosDetenidos.has(computer.id)
+                          }
+                          onClick={() => setPendingDetener(computer)}
+                          aria-label={`Detener el apagado en ${computer.name}`}
+                          title={
+                            apagadosDetenidos.has(computer.id)
+                              ? "Orden de detener el apagado enviada"
+                              : "Detener la cuenta atrás de apagado"
+                          }
+                          className="size-7 text-rose-700 hover:text-rose-700 dark:text-rose-500 dark:hover:text-rose-500"
+                        >
+                          {deteniendoId === computer.id ? (
+                            <Spinner size={14} />
+                          ) : apagadosDetenidos.has(computer.id) ? (
+                            <Check className="size-4" />
+                          ) : (
+                            <OctagonX className="size-4" />
+                          )}
+                        </Button>
+                      </span>
+                    )}
                   </div>
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -543,24 +632,33 @@ export function ComputersTab({ computers, loading, onDelete, onBulkDelete }: Pro
                               ? ` · v${computer.versionPaquete}`
                               : ""}
                           </span>
-                          <button
+                          {/* Actualizar: solo icono, como todas
+                              las acciones de la fila. */}
+                          <Button
                             type="button"
+                            variant="ghost"
+                            size="icon"
                             disabled={
                               actualizandoId === computer.id ||
                               ordenesCreadas.has(computer.id)
                             }
                             onClick={() => void actualizarAgente(computer)}
-                            className="smallcaps inline-flex items-center gap-1 text-[var(--acero)] underline decoration-[var(--acero)] decoration-2 underline-offset-4 transition-opacity disabled:no-underline disabled:opacity-60"
+                            aria-label={`Actualizar el agente de ${computer.name}`}
+                            title={
+                              ordenesCreadas.has(computer.id)
+                                ? "Orden de actualización creada"
+                                : `Actualizar el agente${computer.versionPaquete ? ` a la v${computer.versionPaquete}` : ""}`
+                            }
+                            className="size-8 text-[var(--acero)] hover:text-[var(--acero)]"
                           >
                             {actualizandoId === computer.id ? (
-                              <Spinner size={12} />
+                              <Spinner size={14} />
+                            ) : ordenesCreadas.has(computer.id) ? (
+                              <Check className="size-4" />
                             ) : (
-                              <ArrowUpCircle className="size-3.5" />
+                              <ArrowUpCircle className="size-4" />
                             )}
-                            {ordenesCreadas.has(computer.id)
-                              ? "Orden creada"
-                              : "Actualizar"}
-                          </button>
+                          </Button>
                         </>
                       )}
                     </div>
@@ -571,115 +669,157 @@ export function ComputersTab({ computers, loading, onDelete, onBulkDelete }: Pro
                     </p>
                   </div>
 
-                  {/* Fechas: una celda por columna */}
-                  <div>
-                    <span className="text-sm tabular-nums text-foreground">
+                  {/* Conexión y registro en una sola columna
+                      apilada: la última conexión manda y el
+                      registro va debajo, más pequeño. El hueco
+                      que libera la fusión es para el nombre. */}
+                  <div className="min-w-0">
+                    <span className="block text-sm tabular-nums text-foreground">
                       {computer.lastSeen
                         ? formatDateTime(computer.lastSeen)
                         : "Nunca"}
                     </span>
-                  </div>
-                  <div>
-                    <span className="text-sm tabular-nums text-foreground">
-                      {formatDateTime(computer.createdAt)}
+                    <span className="mt-1 block text-[0.6875rem] tabular-nums text-muted-foreground">
+                      Registro: {formatDateTime(computer.createdAt)}
                     </span>
                   </div>
 
-                  {/* Contador de USB conectados: su propia columna */}
-                  <span
-                    className={`inline-flex min-w-6 items-center justify-center justify-self-center border px-1.5 py-0.5 text-[0.6875rem] font-semibold tabular-nums ${
-                        (computer.usbConectados ?? 0) > 0
-                          ? "border-[var(--acero)]/60 text-[var(--acero)]"
-                          : "border-border text-muted-foreground"
-                      }`}
-                      title="USB conectados ahora"
-                      aria-label={`${computer.usbConectados ?? 0} USB conectados ahora`}
-                    >
-                    {computer.usbConectados ?? 0}
-                  </span>
-
-                  {/* Acciones de texto */}
-                  <div className="flex items-center gap-1 md:justify-end">
-                    {computer.apagadoEnCurso && (
+                  {/* Acciones: solo iconos en la caja fija de
+                      136 px — Ver USB, Reiniciar y Eliminar,
+                      cada uno con su tooltip. Ninguna acción de
+                      la fila va como palabra suelta. */}
+                  <div className="flex w-[8.5rem] items-center justify-end gap-1">
+                    {bulk.count === 0 && (
                       <>
-                        <span className="mr-1 inline-flex items-center border border-rose-600/60 px-1.5 py-0.5 text-[0.6875rem] font-semibold text-rose-700 dark:text-rose-500">
-                          Apagado en curso
+                        <span className="relative inline-flex">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            disabled={!canViewUsb}
+                            onClick={() =>
+                              setUsbAbiertoId(usbAbierto ? null : computer.id)
+                            }
+                            aria-label={`Ver USB de ${computer.name}`}
+                            aria-expanded={usbAbierto}
+                            title="Ver USB conectados"
+                            className="size-10"
+                          >
+                            <Usb className="size-5" />
+                          </Button>
+                          {(computer.usbConectados ?? 0) > 0 && (
+                            <span
+                              aria-hidden
+                              className="absolute -right-0.5 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--acero)] px-1 text-[0.625rem] font-bold tabular-nums text-white"
+                            >
+                              {computer.usbConectados}
+                            </span>
+                          )}
                         </span>
                         <Button
                           type="button"
                           variant="ghost"
-                          size="sm"
-                          disabled={
-                            deteniendoId === computer.id ||
-                            apagadosDetenidos.has(computer.id)
-                          }
-                          onClick={() => setPendingDetener(computer)}
-                          aria-label={`Detener el apagado en ${computer.name}`}
-                          title="Detener la cuenta atrás de apagado"
-                          className="text-rose-700 hover:text-rose-700 dark:text-rose-500 dark:hover:text-rose-500"
-                        >
-                          {deteniendoId === computer.id ? (
-                            <Spinner size={14} />
-                          ) : apagadosDetenidos.has(computer.id) ? (
-                            "Orden enviada"
-                          ) : (
-                            "Detener"
-                          )}
-                        </Button>
-                      </>
-                    )}
-                    {bulk.count === 0 && (
-                      <>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={!canViewUsb}
-                          onClick={() => setSelectedComputer(computer)}
-                          aria-label={`Ver USB de ${computer.name}`}
-                          title="Ver USB conectados"
-                        >
-                          Ver USB
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={
-                            computer.reinicioEnCurso ||
-                            reiniciandoIds.has(computer.id)
-                          }
+                          size="icon"
+                          disabled={reiniciandoFila}
                           onClick={() => void reiniciarServicio([computer])}
                           aria-label={`Reiniciar el servicio en ${computer.name}`}
                           title="Reiniciar el servicio del agente: al arrancar aplica la configuración guardada"
+                          className="size-10"
                         >
-                          {computer.reinicioEnCurso ||
-                          reiniciandoIds.has(computer.id) ? (
-                            <span className="inline-flex items-center gap-1.5">
-                              <Spinner size={14} />
-                              Reiniciando
-                            </span>
+                          {reiniciandoFila ? (
+                            <Spinner size={16} />
                           ) : (
-                            "Reiniciar"
+                            <RotateCw className="size-5" />
                           )}
                         </Button>
                         {onDelete && (
                           <Button
                             type="button"
                             variant="ghost"
-                            size="sm"
+                            size="icon"
                             disabled={eliminando}
-                            onClick={() => setPendingDelete(computer)}
+                            onClick={() =>
+                              setConfirmandoEliminarId(
+                                confirmandoEliminar ? null : computer.id,
+                              )
+                            }
                             aria-label={`Eliminar ${computer.name}`}
+                            aria-expanded={confirmandoEliminar}
                             title="Eliminar equipo"
-                            className="text-destructive hover:text-destructive"
+                            className="size-10 text-destructive hover:text-destructive"
                           >
-                            {eliminando ? <Spinner size={14} /> : "Eliminar"}
+                            {eliminando ? (
+                              <Spinner size={16} />
+                            ) : (
+                              <Trash2 className="size-5" />
+                            )}
                           </Button>
                         )}
                       </>
                     )}
                   </div>
+
+                  {/* Confirmación de eliminar en su sitio: una
+                      franja de la propia fila, sin ventana. */}
+                  {confirmandoEliminar && (
+                    <div className="md:col-span-full">
+                      <div className="flex flex-wrap items-center gap-3 border border-destructive/40 bg-destructive/5 px-3 py-2.5">
+                        <AlertTriangle className="size-4 shrink-0 text-destructive" />
+                        <p className="min-w-0 flex-1 text-sm text-foreground">
+                          ¿Eliminar {computer.name}? Desaparece del
+                          panel y su credencial deja de valer; el
+                          agente NO se desinstala de esa PC. Esta
+                          acción no se puede deshacer.
+                        </p>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={eliminando}
+                          onClick={() => void handleConfirmDelete(computer)}
+                          className="bg-rose-600 hover:bg-rose-700"
+                        >
+                          {eliminando ? "Eliminando..." : "Eliminar"}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={eliminando}
+                          onClick={() => setConfirmandoEliminarId(null)}
+                        >
+                          Cancelar
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Los USB del equipo, desplegados en la fila:
+                      el riel de pastillas y su detalle (UsbEnFila). */}
+                  {usbAbierto && (
+                    <div className="md:col-span-full">
+                      <UsbEnFila computer={computer} />
+                    </div>
+                  )}
+
+                  {/* Barra de progreso del reinicio: 2 px al
+                      borde inferior de la fila mientras dura. */}
+                  {reiniciandoFila && (
+                    <span
+                      aria-hidden
+                      className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] overflow-hidden bg-[var(--acero)]/15"
+                    >
+                      <motion.span
+                        className="block h-full w-1/3 bg-[var(--acero)]"
+                        initial={{ x: "-100%" }}
+                        animate={{ x: "300%" }}
+                        transition={{
+                          duration: 1.1,
+                          repeat: Infinity,
+                          ease: "easeInOut",
+                        }}
+                      />
+                    </span>
+                  )}
                 </li>
               );
             })}
@@ -754,44 +894,6 @@ export function ComputersTab({ computers, loading, onDelete, onBulkDelete }: Pro
       )}
 
       <AlertDialog
-        open={Boolean(pendingDelete)}
-        onOpenChange={(open) => {
-          if (!open && deletingId === null) {
-            setPendingDelete(null);
-          }
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              ¿Eliminar {pendingDelete?.name ?? "este equipo"}?
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              El equipo desaparece del panel y sus usuarios
-              asignados quedan sin equipo. El agente de esa PC NO
-              se desinstala: sigue instalado, pero su credencial
-              deja de valer y ya no podrá hablar con el panel. Para
-              quitarlo de la PC hay que desinstalarlo allí mismo
-              (USBMonitorService.exe desinstalar) o volver a
-              enrolar el equipo. Esta acción no se puede deshacer.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deletingId !== null}>
-              Cancelar
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => void handleConfirmDelete()}
-              disabled={deletingId !== null}
-              className="bg-rose-600 hover:bg-rose-700"
-            >
-              {deletingId !== null ? "Eliminando..." : "Eliminar"}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <AlertDialog
         open={Boolean(pendingDetener)}
         onOpenChange={(open) => {
           if (!open && deteniendoId === null) {
@@ -835,16 +937,6 @@ export function ComputersTab({ computers, loading, onDelete, onBulkDelete }: Pro
         onOpenChange={setTokenAbierto}
         computers={computers}
       />
-
-      {selectedComputer && (
-        <USBDevicesSheet
-          computer={selectedComputer}
-          open={Boolean(selectedComputer)}
-          onOpenChange={(open) => {
-            if (!open) setSelectedComputer(null);
-          }}
-        />
-      )}
     </motion.section>
   );
 }
