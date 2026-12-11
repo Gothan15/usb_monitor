@@ -7,7 +7,9 @@ import {
   ETIQUETA_ESTADO_DESTINO,
   ETIQUETA_ESTADO_TAREA,
   METODO,
+  componerUsuarioDominio,
   credencialesCompletas,
+  dominioValido,
   estadoDesdeEtapaEmpujador,
   estadoFinalTarea,
   resolverCredencialDestino,
@@ -154,6 +156,27 @@ describe("credencialesCompletas", () => {
         undefined,
       ]),
     ).toBe(false);
+  });
+});
+
+describe("cuenta común con dominio", () => {
+  it("compone DOMINIO\\usuario y deja la local a secas", () => {
+    expect(componerUsuarioDominio("EMPRESA", "admin")).toBe(
+      "EMPRESA\\admin",
+    );
+    expect(componerUsuarioDominio("", "admin")).toBe("admin");
+    expect(componerUsuarioDominio("  EMPRESA  ", "  admin  ")).toBe(
+      "EMPRESA\\admin",
+    );
+  });
+
+  it("el dominio no admite espacios ni separadores", () => {
+    expect(dominioValido("")).toBe(true);
+    expect(dominioValido("EMPRESA")).toBe(true);
+    expect(dominioValido("empresa.local")).toBe(true);
+    expect(dominioValido("MI EMPRESA")).toBe(false);
+    expect(dominioValido("EMPRESA\\admin")).toBe(false);
+    expect(dominioValido("admin@empresa")).toBe(false);
   });
 });
 

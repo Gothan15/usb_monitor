@@ -24,8 +24,15 @@ import {
 import {
   ETIQUETA_ESTADO_DESTINO,
   ETIQUETA_ESTADO_TAREA,
+  componerUsuarioDominio,
   credencialesCompletas,
+  dominioValido,
 } from "@/lib/installTasks";
+import {
+  CredencialComun,
+  CUENTA_COMUN_VACIA,
+  type CuentaComun,
+} from "@/components/dashboard/CredencialComun";
 import { formatDateTime } from "@/components/dashboard/types";
 import {
   AlertTriangle,
@@ -83,6 +90,13 @@ export function InstallTasksTab() {
   const [ajustesReintento, setAjustesReintento] = useState<
     Record<string, { usuario: string; clave: string }>
   >({});
+  // Cuenta común del reintento, tras el mismo interruptor que
+  // al crear la tarea y apagado por defecto: encendido, una
+  // sola tarjeta Dominio/Usuario/Contraseña para todos los
+  // destinos a reintentar.
+  const [comunReintento, setComunReintento] = useState(false);
+  const [cuentaComunReintento, setCuentaComunReintento] =
+    useState<CuentaComun>(CUENTA_COMUN_VACIA);
   const [enviando, setEnviando] = useState(false);
   const [avisoReintento, setAvisoReintento] = useState<string | null>(null);
   // Borrado de tareas: «borradoObjetivo» guarda el id de la
@@ -234,25 +248,51 @@ export function InstallTasksTab() {
     }
   };
 
-  // ¿Puede lanzarse el reintento de esta tarea? Cada destino
-  // a reintentar tiene que traer SU credencial completa
-  // (usuario y contraseña en su fila): ya no hay cuenta de
-  // reserva que lo cubra. La misma regla pura que al crear
-  // la tarea y que el servidor vuelve a comprobar.
+  // ¿Puede lanzarse el reintento de esta tarea? Con el
+  // interruptor apagado, cada destino a reintentar tiene que
+  // traer SU credencial completa (usuario y contraseña en su
+  // fila); encendido, manda la cuenta común de la tarjeta
+  // única. La misma regla pura que al crear la tarea y que el
+  // servidor vuelve a comprobar.
   const coberturaReintento = (tarea: TareaVista) =>
     credencialesCompletas(
-      { usuario: "", clave: "" },
+      comunReintento
+        ? {
+            usuario: dominioValido(cuentaComunReintento.dominio)
+              ? componerUsuarioDominio(
+                  cuentaComunReintento.dominio,
+                  cuentaComunReintento.usuario,
+                )
+              : "",
+            clave: cuentaComunReintento.clave,
+          }
+        : { usuario: "", clave: "" },
       tarea.targets
         .filter((d) => d.status === "ERROR" || d.status === "INTERRUMPIDO")
-        .map((d) => ajustesReintento[d.id]),
+        .map((d) => (comunReintento ? undefined : ajustesReintento[d.id])),
     );
 
   const reintentar = async (tarea: TareaVista) => {
-    // La credencial propia de cada destino a reintentar: es
-    // lo único que viaja (ya no hay clave de reserva).
+    // La credencial de cada destino a reintentar: la suya de
+    // su fila, o la común compuesta (DOMINIO\\usuario) repetida
+    // en cada destino si el interruptor está encendido. Viaja
+    // por destino porque la ruta de reintento solo acepta la
+    // clave general junto al usuario guardado de la tarea, y
+    // así no hace falta tocar el servidor.
     const credenciales = tarea.targets
       .filter((d) => d.status === "ERROR" || d.status === "INTERRUMPIDO")
       .map((d) => {
+        if (comunReintento) {
+          return {
+            pcName: d.pcName,
+            ip: d.ipAddress,
+            usuario: componerUsuarioDominio(
+              cuentaComunReintento.dominio,
+              cuentaComunReintento.usuario,
+            ),
+            clave: cuentaComunReintento.clave,
+          };
+        }
         const propia = ajustesReintento[d.id];
         return {
           pcName: d.pcName,
@@ -266,6 +306,8 @@ export function InstallTasksTab() {
       setAvisoReintento(null);
       await tareasApi.reintentar(tarea.id, { credenciales });
       setAjustesReintento({});
+      setCuentaComunReintento(CUENTA_COMUN_VACIA);
+      setComunReintento(false);
       setReintentando(null);
       void load();
     } catch (error) {
@@ -494,7 +536,8 @@ export function InstallTasksTab() {
                 <div className="mt-3 flex flex-wrap items-center gap-3 border border-border/60 bg-background px-3 py-3">
                   <p className="text-sm text-muted-foreground">
                     Las claves no se guardaron: escribe la de cada
-                    equipo en su fila.
+                    equipo en su fila, o enciende la cuenta común
+                    si todos comparten la misma.
                   </p>
                   <Button
                     size="sm"
@@ -509,6 +552,8 @@ export function InstallTasksTab() {
                     onClick={() => {
                       setReintentando(null);
                       setAjustesReintento({});
+                      setCuentaComunReintento(CUENTA_COMUN_VACIA);
+                      setComunReintento(false);
                     }}
                   >
                     Cancelar
@@ -517,18 +562,32 @@ export function InstallTasksTab() {
                     (d) => d.status === "ERROR" || d.status === "INTERRUMPIDO",
                   ) && (
                     <div className="w-full space-y-2 border-t border-border/60 pt-3">
-                      <p className="text-xs text-muted-foreground">
-                        Cada equipo se reintenta con la suya: su
-                        usuario y su contraseña, escritos en su
-                        fila.
-                      </p>
-                      {tarea.targets
-                        .filter(
-                          (d) =>
-                            d.status === "ERROR" ||
-                            d.status === "INTERRUMPIDO",
-                        )
-                        .map((d) => {
+                      <CredencialComun
+                        activa={comunReintento}
+                        onActivaChange={setComunReintento}
+                        cuenta={cuentaComunReintento}
+                        onCampo={(campo, valor) =>
+                          setCuentaComunReintento((prev) => ({
+                            ...prev,
+                            [campo]: valor,
+                          }))
+                        }
+                      />
+                      {!comunReintento && (
+                        <p className="text-xs text-muted-foreground">
+                          Cada equipo se reintenta con la suya: su
+                          usuario y su contraseña, escritos en su
+                          fila.
+                        </p>
+                      )}
+                      {!comunReintento &&
+                        tarea.targets
+                          .filter(
+                            (d) =>
+                              d.status === "ERROR" ||
+                              d.status === "INTERRUMPIDO",
+                          )
+                          .map((d) => {
                           const ajuste = ajustesReintento[d.id] ?? {
                             usuario: "",
                             clave: "",
@@ -580,8 +639,8 @@ export function InstallTasksTab() {
                                 aria-label={`Contraseña de ${d.pcName} para reintentar`}
                               />
                             </div>
-                          );
-                        })}
+                            );
+                          })}
                     </div>
                   )}
                   {avisoReintento && (
