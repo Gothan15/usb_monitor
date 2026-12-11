@@ -26,18 +26,18 @@ Versión del sistema: noviembre de 2026 (panel 1.0.4)
 
 La primera instalación en un equipo sin agente va por empuje SMB (el modelo de Kaspersky): el ayudante del panel, `USBMonitorEmpujador.exe`, entra al recurso `C$` del destino con la cuenta administradora de ese equipo, copia el ejecutable del agente a `C:\USBMonitor` y crea un servicio temporal por RPC que lo instala en su modo sin ventanas. En el destino no hace falta activar WinRM ni SSH: ese sistema se retiró.
 
-En la PC destino, una sola vez, como administrador local (grupo de trabajo, sin dominio):
+En la PC destino, una sola vez, como administrador (local en grupo de trabajo, o de dominio):
 
-1. **Red en perfil Privado y compartición activa.** Con perfil Público, las reglas de cortafuegos de compartición no aplican en Windows cliente y el puerto 445 no responde; la compartición es además lo que mantiene vivo el recurso `C$`:
+1. **Red en perfil Privado o Dominio y compartición activa.** Con perfil Público, las reglas de cortafuegos de compartición no aplican en Windows cliente y el puerto 445 no responde; la compartición es además lo que mantiene vivo el recurso `C$`. En dominio el perfil ya es Dominio y vale tal cual: no se intenta pasarlo a Privado (una política de dominio o Kaspersky puede impedirlo; ese era el paso que fallaba en esos entornos). Solo se intenta pasar a Privado una red que esté en Público, y si la política lo bloquea se dice claro: no se abre SMB ni RPC en Público. Las reglas se habilitan solo en los perfiles Dominio y Privado:
 
    ```powershell
-   Set-NetConnectionProfile -NetworkCategory Private
-   Enable-NetFirewallRule -DisplayGroup 'Compartir archivos e impresoras'
-   Enable-NetFirewallRule -DisplayGroup 'Administración remota de servicios'
+   Get-NetConnectionProfile | ForEach-Object { if ($_.NetworkCategory.ToString() -eq 'Public') { try { Set-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -NetworkCategory Private -ErrorAction Stop } catch { Write-Warning "No se pudo pasar la red a Privado: $($_.Exception.Message). Si una política de dominio o Kaspersky lo bloquea, no abras SMB/RPC en Público: pide que la red quede en Privado o Dominio." } } }
+   Get-NetFirewallRule -DisplayGroup 'Compartir archivos e impresoras' | Where-Object { $_.Profile -match 'Domain|Private' } | Enable-NetFirewallRule
+   Get-NetFirewallRule -DisplayGroup 'Administración remota de servicios' | Where-Object { $_.Profile -match 'Domain|Private' } | Enable-NetFirewallRule
    ```
 
-2. **Cuenta administradora local con contraseña.** Es la que se escribe al crear la tarea de instalación; en grupo de trabajo, una cuenta sin contraseña no puede abrir sesión remota. No sirven el PIN de Windows Hello ni una cuenta Microsoft.
-3. **El administrador, con su token completo en remoto.** Sin este valor, el administrador local entra recortado por UAC al acceder por red y el gestor de servicios remoto responde «acceso denegado» aunque la contraseña sea la correcta:
+2. **Cuenta administradora con contraseña, local o de dominio.** Es la que se escribe al crear la tarea de instalación; la de dominio va como `DOMINIO\usuario` (sin el dominio delante, Windows la interpreta como cuenta local). En grupo de trabajo, una cuenta sin contraseña no puede abrir sesión remota. No sirven el PIN de Windows Hello ni una cuenta Microsoft. El paso de poner contraseña con `net user` solo aplica a la cuenta local: la de dominio la manda el directorio.
+3. **El administrador, con su token completo en remoto (solo cuenta local).** Sin este valor, el administrador local entra recortado por UAC al acceder por red y el gestor de servicios remoto responde «acceso denegado» aunque la contraseña sea la correcta. Con cuenta de dominio este paso sobra: entra con su token completo y el valor no le afecta:
 
    ```powershell
    New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name LocalAccountTokenFilterPolicy -Value 1 -PropertyType DWord -Force

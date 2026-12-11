@@ -5,7 +5,8 @@
 //
 //   · Copia el ejecutable del agente al equipo destino por SMB
 //     (recurso administrativo C$), con las credenciales de un
-//     administrador local del destino.
+//     administrador del destino (local o de dominio, este
+//     último escrito como DOMINIO\\usuario).
 //   · Crea en el destino, vía RPC (Service Control Manager
 //     remoto), un servicio TEMPORAL que ejecuta el instalador
 //     sin asistente del agente (`instalar-remoto`), espera a que
@@ -27,12 +28,14 @@
 //                da el panel por la primera señal del agente,
 //                no este programa.
 //
-// Requisitos del destino (red sin dominio): compartición de
-// archivos activa (ADMIN$/C$ alcanzables), cuenta
-// administradora local CON contraseña y
-// LocalAccountTokenFilterPolicy=1 — sin eso último el SCM
-// remoto responde «acceso denegado» aunque la clave sea buena,
-// el mismo filtro UAC que sufría WinRM.
+// Requisitos del destino: compartición de archivos activa
+// en perfil Privado o Dominio (ADMIN$/C$ alcanzables) y
+// cuenta administradora CON contraseña, local o de dominio.
+// Solo con cuenta local hace falta además
+// LocalAccountTokenFilterPolicy=1 — sin eso el SCM remoto
+// responde «acceso denegado» aunque la clave sea buena, el
+// mismo filtro UAC que sufría WinRM; la cuenta de dominio
+// entra con su token completo y ese valor no le afecta.
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -104,7 +107,7 @@ internal static class Program
                 : $"Sin respuesta en {o.Ip}:445 — equipo apagado, fuera de red o compartición de archivos desactivada.",
             consejo = puertoOk
                 ? null
-                : "En el destino: activa «Compartir archivos e impresoras» y deja la red en perfil Privado.",
+                : "En el destino: activa «Compartir archivos e impresoras» y deja la red en perfil Privado o Dominio (en Público no se abre nada).",
         });
         if (!puertoOk)
         {
@@ -125,7 +128,7 @@ internal static class Program
                 ok = false,
                 detalle = sesion.Error,
                 consejo = sesion.CodigoError is 1326 or 86
-                    ? "La cuenta debe ser administradora local del destino y la contraseña, la suya (sin contraseña no hay instalación remota en grupo de trabajo)."
+                    ? "La cuenta debe ser administradora del destino y la contraseña, la suya: local con contraseña (sin ella no hay instalación remota en grupo de trabajo) o de dominio escrita como DOMINIO\\usuario (sin el dominio delante se interpreta como local)."
                     : "Revisa que el destino tenga las comparticiones administrativas (C$) activas.",
             });
             Resultado(false,
@@ -152,7 +155,7 @@ internal static class Program
             detalle = scmDetalle,
             consejo = scmOk
                 ? null
-                : "Casi seguro falta LocalAccountTokenFilterPolicy=1 en el destino: sin él, el administrador local entra recortado por UAC en remoto y el SCM deniega. Se crea con Enable-PSRemoting o a mano en el registro.",
+                : "Si la cuenta es local, casi seguro falta LocalAccountTokenFilterPolicy=1 en el destino: sin él, el administrador local entra recortado por UAC en remoto y el SCM deniega (se crea con Enable-PSRemoting o a mano en el registro). Con cuenta de dominio ese valor no hace falta: mira si la cuenta es administradora del equipo o si una política (dominio/Kaspersky) bloquea la administración remota de servicios.",
         });
 
         // 4. ¿El agente ya está instalado? (dato, no bloqueo: la

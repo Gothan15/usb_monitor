@@ -259,6 +259,24 @@ describe("lista de verificación del empujón", () => {
     ).toBe("sin-comprobar");
   });
 
+  it("el perfil Dominio vale tal cual y no se fuerza a Privado", () => {
+    const red = PASOS_EMPUJE_VM.find((p) => p.id === "red-privada")!;
+    expect(red.titulo).toContain("Privado o Dominio");
+    // El único Set-NetConnectionProfile va condicionado a que
+    // la red esté en Público: en Dominio no se toca el perfil.
+    expect(red.comandos).toHaveLength(1);
+    expect(red.comandos[0]).toContain("-eq 'Public'");
+    expect(red.comandos[0]).toContain("Write-Warning");
+    // Las reglas se habilitan solo en perfiles Dominio/Privado.
+    const firewall = PASOS_EMPUJE_VM.find((p) => p.id === "firewall")!;
+    for (const comando of firewall.comandos) {
+      expect(comando).toContain("Domain|Private");
+    }
+    // Token y contraseña: solo cuenta local, no de dominio.
+    const token = PASOS_EMPUJE_VM.find((p) => p.id === "token-sin-filtro")!;
+    expect(token.titulo).toContain("solo cuenta local");
+  });
+
   it("la preparación cumple sin exigir el paso «sin-agente»", () => {
     expect(pasosPreparacionCumplen(todoVerde)).toBe(true);
     const conAgente = todoVerde.map((c) =>
