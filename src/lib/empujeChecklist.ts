@@ -2,8 +2,10 @@
 //  Lista de verificación del empujón SMB — máquina recién creada
 //  Los pasos que hay que cumplir EN EL DESTINO (una VM o un
 //  equipo nuevo) para que la instalación forzada (SMB al
-//  recurso C$ + servicio temporal por RPC) funcione en una
-//  red sin dominio. Sustituye a la vieja lista
+//  recurso C$ + servicio temporal por RPC) funcione tanto en
+//  grupo de trabajo (perfil Privado, cuenta local) como en
+//  dominio (perfil Dominio, cuenta de dominio; entornos con
+//  Kaspersky controlando el equipo incluidos). Sustituye a la vieja lista
 //  de WinRM: el empujador (USBMonitorEmpujador.exe --comprobar)
 //  verifica en vivo los requisitos puerto445, sesion, scm e
 //  instalado, y cada paso declara cuáles lo verifican.
@@ -26,25 +28,29 @@ export interface PasoEmpuje {
 export const PASOS_EMPUJE_VM: PasoEmpuje[] = [
   {
     id: "red-privada",
-    titulo: "Red visible, compartición activa y perfil en Privado",
+    titulo: "Red visible, compartición activa y perfil Privado o Dominio",
     descripcion:
-      "La máquina debe verse desde el equipo del panel (en VirtualBox o VMware, el adaptador en modo puente o en la misma red interna), con «Compartir archivos e impresoras» activo para que el recurso C$ exista, y su conexión en perfil Privado: con perfil Público, las reglas de firewall de compartición no aplican en Windows cliente y el puerto 445 no responde.",
-    comandos: ["Set-NetConnectionProfile -NetworkCategory Private"],
+      "La máquina debe verse desde el equipo del panel (en VirtualBox o VMware, el adaptador en modo puente o en la misma red interna), con «Compartir archivos e impresoras» activo para que el recurso C$ exista, y su conexión en perfil Privado o Dominio: con perfil Público, las reglas de firewall de compartición no aplican en Windows cliente y el puerto 445 no responde. En dominio el perfil ya es Dominio y vale tal cual: no hay que pasarlo a Privado (una política de dominio o Kaspersky puede impedirlo, y ese era el paso que fallaba). El comando solo intenta pasar a Privado las redes que estén en Público; si una política lo bloquea, lo dice claro y no abre SMB ni RPC en Público: toca que la red quede en Privado o Dominio.",
+    comandos: [
+      // Solo se toca el perfil si está en Público: Privado y
+      // Dominio (DomainAuthenticated) ya valen y no se fuerzan.
+      "Get-NetConnectionProfile | ForEach-Object { if ($_.NetworkCategory.ToString() -eq 'Public') { try { Set-NetConnectionProfile -InterfaceIndex $_.InterfaceIndex -NetworkCategory Private -ErrorAction Stop } catch { Write-Warning \"No se pudo pasar la red a Privado: $($_.Exception.Message). Si una política de dominio o Kaspersky lo bloquea, no abras SMB/RPC en Público: pide que la red quede en Privado o Dominio.\" } } }",
+    ],
     checks: ["puerto445"],
   },
   {
     id: "cuenta-admin",
-    titulo: "Cuenta administradora local con contraseña",
+    titulo: "Cuenta administradora con contraseña (local o de dominio)",
     descripcion:
-      "El empujón entra con una cuenta administradora local del destino, y en grupo de trabajo (sin dominio) una cuenta sin contraseña no puede abrir sesión remota. Es la cuenta que se escribe al crear la tarea de instalación; si el equipo se acaba de crear, es la del usuario de la instalación de Windows una vez puesta su contraseña.",
+      "El empujón entra con una cuenta administradora del destino: local en grupo de trabajo o de dominio (escrita como DOMINIO\\usuario; sin el dominio delante, Windows la interpreta como cuenta local). En grupo de trabajo una cuenta sin contraseña no puede abrir sesión remota. Es la cuenta que se escribe al crear la tarea de instalación; si el equipo se acaba de crear, es la del usuario de la instalación de Windows una vez puesta su contraseña. El comando de abajo solo hace falta para la cuenta local: la de dominio la manda el directorio y su contraseña no se toca en el destino.",
     comandos: ["net user <usuario> <contraseña>"],
     checks: ["sesion"],
   },
   {
     id: "token-sin-filtro",
-    titulo: "Administrador completo en remoto (LocalAccountTokenFilterPolicy)",
+    titulo: "Administrador completo en remoto (solo cuenta local)",
     descripcion:
-      "Sin este valor, el administrador local entra recortado por UAC cuando accede por red y el gestor de servicios remoto responde «acceso denegado» aunque la contraseña sea la correcta. Se crea una sola vez en el destino; es el mismo ajuste que antes pedía WinRM.",
+      "Solo hace falta con cuenta administradora local: sin este valor, el administrador local entra recortado por UAC cuando accede por red y el gestor de servicios remoto responde «acceso denegado» aunque la contraseña sea la correcta. Se crea una sola vez en el destino; es el mismo ajuste que antes pedía WinRM. Con cuenta de dominio sobra: esa entra con su token completo y este valor no le afecta.",
     comandos: [
       "New-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System' -Name LocalAccountTokenFilterPolicy -Value 1 -PropertyType DWord -Force",
     ],
@@ -54,10 +60,13 @@ export const PASOS_EMPUJE_VM: PasoEmpuje[] = [
     id: "firewall",
     titulo: "Firewall: Compartir archivos y Administración remota de servicios",
     descripcion:
-      "Las dos reglas que el empujón necesita: SMB (puerto 445) para copiar el agente al recurso C$ y la administración remota de servicios (RPC) para crear el servicio temporal que lo instala. Con el perfil en Privado y la compartición activa suelen venir ya permitidas; si la sesión abre pero el servicio no se crea, es aquí donde mirar.",
+      "Las dos reglas que el empujón necesita: SMB (puerto 445) para copiar el agente al recurso C$ y la administración remota de servicios (RPC) para crear el servicio temporal que lo instala. Con el perfil en Privado o Dominio y la compartición activa suelen venir ya permitidas; si la sesión abre pero el servicio no se crea, es aquí donde mirar. Los comandos habilitan solo las reglas de los perfiles Dominio y Privado de cada grupo: en Público no se abre nada.",
     comandos: [
-      "Enable-NetFirewallRule -DisplayGroup 'Compartir archivos e impresoras'",
-      "Enable-NetFirewallRule -DisplayGroup 'Administración remota de servicios'",
+      // Se habilitan solo las reglas Dominio/Privado del grupo:
+      // habilitar el grupo entero encendería también variantes
+      // de perfil Público, y eso no se quiere.
+      "Get-NetFirewallRule -DisplayGroup 'Compartir archivos e impresoras' | Where-Object { $_.Profile -match 'Domain|Private' } | Enable-NetFirewallRule",
+      "Get-NetFirewallRule -DisplayGroup 'Administración remota de servicios' | Where-Object { $_.Profile -match 'Domain|Private' } | Enable-NetFirewallRule",
     ],
     checks: ["puerto445", "scm"],
   },
