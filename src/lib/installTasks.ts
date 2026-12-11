@@ -133,6 +133,35 @@ export function resolverCredencialDestino(
  * clave NO forma ajuste: ese destino va con la general
  * entera, tal cual lo guarda la ruta de creación.
  */
+/**
+ * ¿Es válido el campo Dominio de la cuenta común? Vacío vale
+ * (cuenta local con el mismo usuario en todas); con texto, no
+ * puede llevar espacios ni los separadores de las otras dos
+ * formas de escribir la cuenta (la barra de DOMINIO\\usuario
+ * ni la arroba de usuario@dominio): el dominio va en su campo
+ * y el usuario en el suyo, sin mezclar.
+ */
+export function dominioValido(dominio: string): boolean {
+  const d = dominio.trim();
+  return d === "" || !/[\s\\@]/.test(d);
+}
+
+/**
+ * La cuenta común tal como viaja al servidor: DOMINIO\\usuario
+ * si hay dominio, y el usuario a secas si no (cuenta local
+ * repetida en cada equipo). Es la forma que la sesión SMB del
+ * empujador entiende; sin el dominio delante, Windows
+ * interpretaría la cuenta como local del destino.
+ */
+export function componerUsuarioDominio(
+  dominio: string,
+  usuario: string,
+): string {
+  const d = dominio.trim();
+  const u = usuario.trim();
+  return d ? `${d}\\${u}` : u;
+}
+
 export function credencialesCompletas(
   general: CredencialDestino,
   ajustes: (AjusteCredencialDestino | null | undefined)[],

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -23,7 +23,16 @@ import { Spinner } from "@/components/ui/spinner";
 import { HttpError } from "@/lib/http";
 import * as destinosApi from "@/lib/api/destinos";
 import * as tareasApi from "@/lib/api/tareas";
-import { credencialesCompletas } from "@/lib/installTasks";
+import {
+  componerUsuarioDominio,
+  credencialesCompletas,
+  dominioValido,
+} from "@/lib/installTasks";
+import {
+  CredencialComun,
+  CUENTA_COMUN_VACIA,
+  type CuentaComun,
+} from "@/components/dashboard/CredencialComun";
 import { FolderOpen, Lock, Rocket, Save, Trash2, User, X } from "lucide-react";
 
 export interface DestinoTarea {
@@ -42,13 +51,23 @@ interface Props {
 
 type Ajuste = { usuario: string; clave: string };
 
+/** Ajuste vacío compartido: referencia estable para la fila memoizada. */
+const AJUSTE_VACIO: Ajuste = { usuario: "", clave: "" };
+
+/** Clave de un destino en el registro de ajustes: «pcName|ip». */
+const claveDeDestino = (d: DestinoTarea) => `${d.pcName}|${d.ip}`;
+
 /**
  * Asistente de tarea de instalación: los destinos, numerados,
  * cada uno con SU usuario y SU contraseña siempre a la vista
  * — en la red de Gothan ningún equipo comparte cuenta con
- * otro, así que no hay cuenta general ni de reserva: cada
- * equipo va con la suya, y si a uno le falta su credencial,
- * su número se marca en rojo y el aviso del pie lo nombra.
+ * otro, así que el caso normal es la credencial propia por
+ * fila, y si a uno le falta, su número se marca en rojo y el
+ * aviso del pie lo nombra. La cuenta común para todas existe
+ * solo tras el interruptor «usar la misma cuenta para todas»,
+ * apagado por defecto: encendido, una sola tarjeta con
+ * Dominio, Usuario y Contraseña (cuenta de dominio, o la
+ * misma local repetida) y las filas dejan de pedir la suya.
  *
  * Los destinos guardados viven en su propio panel (el botón
  * «Destinos guardados»): ahí se añaden a la lista, se quitan
@@ -79,6 +98,10 @@ export function InstallTaskDialog({
   // Credencial propia por destino (clave del registro:
   // «pcName|ip»): la de cada equipo, escrita en su fila.
   const [ajustes, setAjustes] = useState<Record<string, Ajuste>>({});
+  // Cuenta común tras el interruptor, apagado por defecto.
+  const [comunActiva, setComunActiva] = useState(false);
+  const [cuentaComun, setCuentaComun] =
+    useState<CuentaComun>(CUENTA_COMUN_VACIA);
   const [omitir, setOmitir] = useState(true);
   const [intentos, setIntentos] = useState(2);
   const [creando, setCreando] = useState(false);
@@ -101,7 +124,9 @@ export function InstallTaskDialog({
         lista.map((d) => ({
           nombre: d.pcName,
           ip: d.ip,
-          usuario: (ajustes[claveDeDestino(d)]?.usuario ?? "").trim(),
+          usuario: comunActiva
+            ? componerUsuarioDominio(cuentaComun.dominio, cuentaComun.usuario)
+            : (ajustes[claveDeDestino(d)]?.usuario ?? "").trim(),
         })),
       );
       setGuardados(guardadosAhora);
@@ -121,7 +146,7 @@ export function InstallTaskDialog({
     const d = { pcName: g.nombre, ip: g.ip };
     if (!lista.some((x) => x.ip === g.ip)) setLista((prev) => [...prev, d]);
     if (g.usuario) {
-      ponerAjuste(claveDeDestino(d), { usuario: g.usuario, clave: "" });
+      ponerCampo(claveDeDestino(d), "usuario", g.usuario);
     }
   };
 
@@ -134,62 +159,111 @@ export function InstallTaskDialog({
     if (creando) return;
     if (!nuevo) {
       setAjustes({});
+      setCuentaComun(CUENTA_COMUN_VACIA);
+      setComunActiva(false);
       setError(null);
     }
     onOpenChange(nuevo);
   };
 
-  const claveDeDestino = (d: DestinoTarea) => `${d.pcName}|${d.ip}`;
+  // Cobertura y faltantes en una sola pasada, memoizada: con
+  // el interruptor encendido manda la cuenta común (la regla
+  // pura la evalúa como credencial general, que es lo que el
+  // servidor acepta); apagado, solo cubre la credencial PROPIA
+  // completa de cada destino, como siempre. «faltan» es un Set
+  // de números de fila para que cada fila pregunte en tiempo
+  // constante en vez de recorrer la lista con includes.
+  const { completo, faltan, listaFaltan } = useMemo(() => {
+    const general = comunActiva
+      ? {
+          usuario: dominioValido(cuentaComun.dominio)
+            ? componerUsuarioDominio(cuentaComun.dominio, cuentaComun.usuario)
+            : "",
+          clave: cuentaComun.clave,
+        }
+      : { usuario: "", clave: "" };
+    const ajustesLista = comunActiva
+      ? lista.map(() => undefined)
+      : lista.map((d) => ajustes[claveDeDestino(d)]);
+    const completo =
+      lista.length > 0 && credencialesCompletas(general, ajustesLista);
+    const faltan = new Set<number>();
+    if (!comunActiva) {
+      lista.forEach((d, i) => {
+        const ajuste = ajustes[claveDeDestino(d)];
+        if (!ajuste?.clave || !ajuste?.usuario.trim()) faltan.add(i + 1);
+      });
+    }
+    const numeros = [...faltan];
+    const listaFaltan =
+      numeros.length <= 2
+        ? numeros.join(" y ")
+        : `${numeros.slice(0, -1).join(", ")} y ${numeros[numeros.length - 1]}`;
+    return { completo, faltan, listaFaltan };
+  }, [lista, ajustes, comunActiva, cuentaComun]);
 
-  // Sin cuenta general: la regla pura se evalúa contra una
-  // credencial vacía, así que solo cubre la credencial PROPIA
-  // completa de cada destino (usuario y contraseña en su fila).
-  const completo =
-    lista.length > 0 &&
-    credencialesCompletas(
-      { usuario: "", clave: "" },
-      lista.map((d) => ajustes[claveDeDestino(d)]),
-    );
-  // Números (los de las filas) de los equipos sin su credencial.
-  const faltan = lista
-    .map((d, i) => {
-      const ajuste = ajustes[claveDeDestino(d)];
-      return !ajuste?.clave || !ajuste?.usuario.trim() ? i + 1 : null;
-    })
-    .filter((n): n is number => n !== null);
-  const listaFaltan =
-    faltan.length <= 2
-      ? faltan.join(" y ")
-      : `${faltan.slice(0, -1).join(", ")} y ${faltan[faltan.length - 1]}`;
+  // Callback estable de edición por fila: recibe destino,
+  // campo y valor, así la fila memoizada solo se repinta
+  // cuando cambia SU ajuste, no con cada tecla de otra fila.
+  const ponerCampo = useCallback(
+    (k: string, campo: keyof Ajuste, valor: string) =>
+      setAjustes((prev) => ({
+        ...prev,
+        [k]: {
+          usuario: prev[k]?.usuario ?? "",
+          clave: prev[k]?.clave ?? "",
+          [campo]: valor,
+        },
+      })),
+    [],
+  );
 
-  const ponerAjuste = (k: string, ajuste: Ajuste) =>
-    setAjustes((prev) => ({ ...prev, [k]: ajuste }));
+  const quitarDestino = useCallback(
+    (k: string) =>
+      setLista((prev) => prev.filter((x) => claveDeDestino(x) !== k)),
+    [],
+  );
+
+  const ponerCampoComun = useCallback(
+    (campo: keyof CuentaComun, valor: string) =>
+      setCuentaComun((prev) => ({ ...prev, [campo]: valor })),
+    [],
+  );
 
   const crear = async () => {
     setError(null);
-    // Cada destino viaja con su credencial propia completa:
-    // es lo único que el servidor recibe (la general va vacía,
-    // porque ya no existe la cuenta de reserva).
-    const credenciales = lista.map((d) => {
-      const ajuste = ajustes[claveDeDestino(d)];
-      return {
-        pcName: d.pcName,
-        ip: d.ip,
-        usuario: (ajuste?.usuario ?? "").trim(),
-        clave: ajuste?.clave ?? "",
-      };
-    });
+    // Con el interruptor encendido viaja la cuenta común como
+    // credencial general (DOMINIO\\usuario compuesto, o el
+    // usuario local a secas si no hay dominio), que es lo que
+    // el servidor ya aceptaba; apagado, cada destino viaja
+    // con su credencial propia completa y la general vacía,
+    // como siempre.
+    const credenciales = comunActiva
+      ? []
+      : lista.map((d) => {
+          const ajuste = ajustes[claveDeDestino(d)];
+          return {
+            pcName: d.pcName,
+            ip: d.ip,
+            usuario: (ajuste?.usuario ?? "").trim(),
+            clave: ajuste?.clave ?? "",
+          };
+        });
     try {
       setCreando(true);
       await tareasApi.crear({
         destinos: lista,
-        usuario: "",
-        clave: "",
+        usuario: comunActiva
+          ? componerUsuarioDominio(cuentaComun.dominio, cuentaComun.usuario)
+          : "",
+        clave: comunActiva ? cuentaComun.clave : "",
         credenciales,
         omitirSiInstalado: omitir,
         intentosMaximos: intentos,
       });
       setAjustes({});
+      setCuentaComun(CUENTA_COMUN_VACIA);
+      setComunActiva(false);
       onOpenChange(false);
       onCreada?.();
     } catch (error) {
@@ -202,7 +276,6 @@ export function InstallTaskDialog({
       setCreando(false);
     }
   };
-
   return (
     <Dialog open={open} onOpenChange={cerrar}>
       <DialogContent className="max-w-xl gap-3 p-5">
@@ -322,90 +395,30 @@ export function InstallTaskDialog({
                 )}
               </div>
             )}
+            <div className="mt-2.5">
+              <CredencialComun
+                activa={comunActiva}
+                onActivaChange={setComunActiva}
+                cuenta={cuentaComun}
+                onCampo={ponerCampoComun}
+              />
+            </div>
             <ul className="frame-double mt-2.5 max-h-72 divide-y divide-border/60 overflow-y-auto bg-muted/20 px-3">
-              {lista.map((d, i) => {
-                const k = claveDeDestino(d);
-                const ajuste = ajustes[k] ?? { usuario: "", clave: "" };
-                const sinCubrir = faltan.includes(i + 1);
-                return (
-                  <li key={k} className="flex gap-2.5 py-2">
-                    <span
-                      aria-hidden
-                      className={`flex size-6 shrink-0 items-center justify-center border font-mono text-xs ${
-                        sinCubrir
-                          ? "border-destructive/60 font-semibold text-destructive"
-                          : "border-border bg-background text-muted-foreground"
-                      }`}
-                    >
-                      {i + 1}
-                    </span>
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      {d.pcName !== d.ip ? (
-                        <p className="truncate text-sm leading-6">
-                          <span className="font-medium text-foreground">
-                            {d.pcName}
-                          </span>{" "}
-                          <span className="font-mono text-xs text-muted-foreground">
-                            {d.ip}
-                          </span>
-                        </p>
-                      ) : (
-                        <p className="truncate font-mono text-sm leading-6 text-foreground">
-                          {d.ip}
-                        </p>
-                      )}
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setLista((prev) =>
-                              prev.filter((x) => claveDeDestino(x) !== k),
-                            )
-                          }
-                          aria-label={`Quitar ${d.pcName} de la lista`}
-                          title="Quitar de la lista"
-                          className="shrink-0 text-muted-foreground transition-colors hover:text-destructive"
-                        >
-                          <X className="size-4" />
-                        </button>
-                        <div className="relative flex-1">
-                          <User className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                          <Input
-                            value={ajuste.usuario}
-                            onChange={(e) =>
-                              ponerAjuste(k, {
-                                ...ajuste,
-                                usuario: e.target.value,
-                              })
-                            }
-                            placeholder="Su usuario"
-                            className="h-8 pl-9 text-sm"
-                            autoComplete="off"
-                            aria-label={`Usuario del equipo ${i + 1} (${d.pcName})`}
-                          />
-                        </div>
-                        <div className="relative flex-1">
-                          <Lock className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                          <Input
-                            type="password"
-                            value={ajuste.clave}
-                            onChange={(e) =>
-                              ponerAjuste(k, {
-                                ...ajuste,
-                                clave: e.target.value,
-                              })
-                            }
-                            placeholder="Su contraseña"
-                            className="h-8 pl-9 text-sm"
-                            autoComplete="off"
-                            aria-label={`Contraseña del equipo ${i + 1} (${d.pcName})`}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </li>
-                );
-              })}
+              {lista.map((d, i) => (
+                <FilaDestino
+                  key={claveDeDestino(d)}
+                  destino={d}
+                  indice={i}
+                  ajuste={
+                    comunActiva
+                      ? null
+                      : (ajustes[claveDeDestino(d)] ?? AJUSTE_VACIO)
+                  }
+                  sinCubrir={faltan.has(i + 1)}
+                  onCampo={ponerCampo}
+                  onQuitar={quitarDestino}
+                />
+              ))}
             </ul>
           </div>
 
@@ -441,9 +454,11 @@ export function InstallTaskDialog({
 
           {!completo && lista.length > 0 && (
             <p className="text-xs text-destructive">
-              {faltan.length === 1
-                ? `Al equipo ${listaFaltan} le falta su usuario y su contraseña.`
-                : `A los equipos ${listaFaltan} les falta su usuario y su contraseña.`}
+              {comunActiva
+                ? "A la cuenta común le falta su usuario o su contraseña, o el dominio no es válido."
+                : faltan.size === 1
+                  ? `Al equipo ${listaFaltan} le falta su usuario y su contraseña.`
+                  : `A los equipos ${listaFaltan} les falta su usuario y su contraseña.`}
             </p>
           )}
 
@@ -477,3 +492,108 @@ export function InstallTaskDialog({
     </Dialog>
   );
 }
+
+/**
+ * Una fila de destino, memoizada: teclear en una fila solo
+ * repinta esa fila (antes, ajustes era un único estado del
+ * diálogo y cada tecla repintaba las hasta 50 filas). Con la
+ * cuenta común activa (ajuste null) la fila solo enseña el
+ * equipo y su botón de quitar: la credencial es la de la
+ * tarjeta única.
+ */
+const FilaDestino = memo(function FilaDestino({
+  destino,
+  indice,
+  ajuste,
+  sinCubrir,
+  onCampo,
+  onQuitar,
+}: {
+  destino: DestinoTarea;
+  indice: number;
+  ajuste: Ajuste | null;
+  sinCubrir: boolean;
+  onCampo: (k: string, campo: keyof Ajuste, valor: string) => void;
+  onQuitar: (k: string) => void;
+}) {
+  const k = claveDeDestino(destino);
+  return (
+    <li className="flex gap-2.5 py-2">
+      <span
+        aria-hidden
+        className={`flex size-6 shrink-0 items-center justify-center border font-mono text-xs ${
+          sinCubrir
+            ? "border-destructive/60 font-semibold text-destructive"
+            : "border-border bg-background text-muted-foreground"
+        }`}
+      >
+        {indice + 1}
+      </span>
+      <div className="min-w-0 flex-1 space-y-1.5">
+        <div className="flex items-center gap-2">
+          {destino.pcName !== destino.ip ? (
+            <p className="min-w-0 flex-1 truncate text-sm leading-6">
+              <span className="font-medium text-foreground">
+                {destino.pcName}
+              </span>{" "}
+              <span className="font-mono text-xs text-muted-foreground">
+                {destino.ip}
+              </span>
+            </p>
+          ) : (
+            <p className="min-w-0 flex-1 truncate font-mono text-sm leading-6 text-foreground">
+              {destino.ip}
+            </p>
+          )}
+          {ajuste === null && (
+            <button
+              type="button"
+              onClick={() => onQuitar(k)}
+              aria-label={`Quitar ${destino.pcName} de la lista`}
+              title="Quitar de la lista"
+              className="shrink-0 text-muted-foreground transition-colors hover:text-destructive"
+            >
+              <X className="size-4" />
+            </button>
+          )}
+        </div>
+        {ajuste !== null && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onQuitar(k)}
+              aria-label={`Quitar ${destino.pcName} de la lista`}
+              title="Quitar de la lista"
+              className="shrink-0 text-muted-foreground transition-colors hover:text-destructive"
+            >
+              <X className="size-4" />
+            </button>
+            <div className="relative flex-1">
+              <User className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={ajuste.usuario}
+                onChange={(e) => onCampo(k, "usuario", e.target.value)}
+                placeholder="Su usuario"
+                className="h-8 pl-9 text-sm"
+                autoComplete="off"
+                aria-label={`Usuario del equipo ${indice + 1} (${destino.pcName})`}
+              />
+            </div>
+            <div className="relative flex-1">
+              <Lock className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                type="password"
+                value={ajuste.clave}
+                onChange={(e) => onCampo(k, "clave", e.target.value)}
+                placeholder="Su contraseña"
+                className="h-8 pl-9 text-sm"
+                autoComplete="off"
+                aria-label={`Contraseña del equipo ${indice + 1} (${destino.pcName})`}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+    </li>
+  );
+});
