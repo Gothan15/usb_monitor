@@ -89,6 +89,12 @@ interface CreateUserDialogProps {
   onOpenChange: (open: boolean) => void;
   /** Equipos ya ordenados por nombre (los ordena la pestaña). */
   computers: Computer[];
+  /**
+   * Solo en la PC del servidor: deja elegir el rol del usuario
+   * nuevo, incluido crear otro administrador. Fuera de ahí el
+   * selector ni se enseña (y el servidor lo rechazaría igual).
+   */
+  puedeElegirRol?: boolean;
   /** Tras crear: la pestaña vuelve a la página 1 y recarga. */
   onCreated: () => void;
 }
@@ -97,6 +103,7 @@ export function CreateUserDialog({
   open,
   onOpenChange,
   computers,
+  puedeElegirRol = false,
   onCreated,
 }: CreateUserDialogProps) {
   const { toast } = useToast();
@@ -104,6 +111,15 @@ export function CreateUserDialog({
     createEmptyForm(),
   );
   const [creating, setCreating] = useState(false);
+  // Rol del usuario nuevo; solo se puede tocar en el servidor.
+  const [role, setRole] = useState<"USER" | "ADMIN">("USER");
+
+  // Al cerrar sin crear, el rol vuelve a usuario: que abrir el
+  // diálogo otra vez no herede un «Administrador» olvidado.
+  const cerrarCrear = () => {
+    onOpenChange(false);
+    setRole("USER");
+  };
 
   const handleCreateUser = async () => {
     const trimmedUsername = createForm.username.trim();
@@ -156,15 +172,22 @@ export function CreateUserDialog({
         payload.computerId = selectedComputer.id;
       }
 
+      if (puedeElegirRol) {
+        payload.role = role;
+      }
+
       const data = await usuariosApi.crear(payload);
       toast({
         title: "Usuario creado",
         description: `Se registró ${
           data.item?.username ?? createForm.username
+        } como ${
+          data.item?.role === "ADMIN" ? "administrador" : "usuario"
         }.`,
       });
       onOpenChange(false);
       setCreateForm(createEmptyForm());
+      setRole("USER");
       onCreated();
     } catch (err: any) {
       toast({
@@ -178,7 +201,12 @@ export function CreateUserDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(abierto) => {
+        if (!abierto) cerrarCrear();
+      }}
+    >
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Crear nuevo usuario</DialogTitle>
@@ -283,12 +311,35 @@ export function CreateUserDialog({
               usuario.
             </p>
           </div>
+          {puedeElegirRol ? (
+            <div className="space-y-2">
+              <Label>Rol</Label>
+              <Select
+                value={role}
+                onValueChange={(value) =>
+                  setRole(value === "ADMIN" ? "ADMIN" : "USER")
+                }
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="USER">Usuario</SelectItem>
+                  <SelectItem value="ADMIN">Administrador</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                Crear un administrador solo se puede desde la PC del
+                servidor.
+              </p>
+            </div>
+          ) : null}
         </div>
         <DialogFooter>
           <Button
             type="button"
             variant="secondary"
-            onClick={() => onOpenChange(false)}
+            onClick={cerrarCrear}
             disabled={creating}
           >
             Cancelar

@@ -44,7 +44,7 @@ export async function listar(opciones: {
   pageSize: number;
   q?: string;
   signal?: AbortSignal;
-}): Promise<{ items: unknown[]; total: number }> {
+}): Promise<{ items: unknown[]; total: number; puedeElegirRol: boolean }> {
   const params = new URLSearchParams({
     page: String(opciones.page),
     pageSize: String(opciones.pageSize),
@@ -54,20 +54,23 @@ export async function listar(opciones: {
     ok: boolean;
     items?: unknown[];
     total?: number;
+    puedeElegirRol?: boolean;
   }>(`/api/users?${params.toString()}`, { signal: opciones.signal });
   return {
     items: datos.items ?? [],
     total: datos.total ?? datos.items?.length ?? 0,
+    // Solo en la PC del servidor se puede elegir rol al crear
+    // (crear un administrador); fuera, ni se ofrece.
+    puedeElegirRol: datos.puedeElegirRol === true,
   };
 }
 
 /** Crea un usuario con los datos del formulario. */
 export function crear(payload: Record<string, unknown>) {
-  return mutacionJson<{ ok: boolean; item?: { username: string } }>(
-    "/api/users",
-    "POST",
-    payload,
-  );
+  return mutacionJson<{
+    ok: boolean;
+    item?: { username: string; role?: string };
+  }>("/api/users", "POST", payload);
 }
 
 /** Guarda los cambios de un usuario. */
