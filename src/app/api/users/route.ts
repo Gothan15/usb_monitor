@@ -11,6 +11,8 @@ import {
   serializeUser,
 } from "./_helpers";
 import { broadcastUserChange } from "@/lib/socket";
+import { peticionDesdeElServidor } from "@/lib/ipServidor";
+import { resolverRolAlCrear } from "@/lib/rolAlCrear";
 
 function unauthorized() {
   return NextResponse.json(
@@ -66,6 +68,10 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       ok: true,
+      // El selector de rol al crear solo se ofrece en la PC
+      // del servidor; el POST lo vuelve a comprobar, esto es
+      // solo para no enseñar una opción que daría 403.
+      puedeElegirRol: peticionDesdeElServidor(req),
       items: users.map(serializeUser),
       total,
       page: safePage,
@@ -101,6 +107,17 @@ export async function POST(req: NextRequest) {
 
   if (!password) {
     return badRequest("La contraseña es obligatoria");
+  }
+
+  // Rol del usuario nuevo: un administrador puede crear otro
+  // administrador, pero solo desde la PC del servidor (misma
+  // regla que la lista blanca). Sin rol pedido nace USER.
+  const rol = resolverRolAlCrear(body?.role, peticionDesdeElServidor(req));
+  if (!rol.ok) {
+    return NextResponse.json(
+      { ok: false, error: rol.error },
+      { status: rol.status },
+    );
   }
 
   // La asignación se hace por ID de equipo: es la fila exacta que el
@@ -149,7 +166,7 @@ export async function POST(req: NextRequest) {
         username,
         passwordHash,
         apiKey,
-        role: "USER",
+        role: rol.role,
         computerId,
       },
       include: {

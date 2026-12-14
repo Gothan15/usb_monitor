@@ -73,6 +73,9 @@ function UsersTabComponent({ onSummaryChange, computers = [] }: UsersTabProps) {
   const deferredSearch = useDeferredValue(searchInput);
   const [reloadFlag, setReloadFlag] = useState(0);
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+  // Elegir rol al crear (otro administrador) solo se ofrece
+  // en la PC del servidor; lo dice el GET de usuarios.
+  const [puedeElegirRol, setPuedeElegirRol] = useState(false);
 
   const { page, pageSize, pageCount, setPage, setPageSize } = usePagination({
     totalItems: total,
@@ -107,6 +110,7 @@ function UsersTabComponent({ onSummaryChange, computers = [] }: UsersTabProps) {
           signal: controller.signal,
         });
         setUsers(data.items as AdminUser[]);
+        setPuedeElegirRol(data.puedeElegirRol);
         const nextTotal = data.total;
         setTotal(nextTotal);
         if (!deferredSearch.trim()) {
@@ -422,6 +426,7 @@ function UsersTabComponent({ onSummaryChange, computers = [] }: UsersTabProps) {
         open={isCreateOpen}
         onOpenChange={setIsCreateOpen}
         computers={sortedComputers}
+        puedeElegirRol={puedeElegirRol}
         onCreated={() => {
           setPage(1);
           triggerReload();
