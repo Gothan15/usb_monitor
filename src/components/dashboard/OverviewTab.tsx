@@ -348,13 +348,13 @@ export function OverviewTab({
               Sin alertas recientes. Todo lo registrado fue autorizado.
             </p>
           ) : (
-            <ol className="mt-2">
+            <ol className="filas-dim mt-2">
               {latestAlerts.map((event, indice) => {
                 const tone = classifyEventTone(event.event);
                 return (
                   <li
                     key={event.id}
-                    className="flex gap-4 border-b border-border/60 py-3.5 last:border-b-0"
+                    className="fila-dim fila-dim-corta flex gap-4 border-b border-border/60 py-3.5 last:border-b-0"
                   >
                     <span className="font-display text-sm italic text-[var(--acero)]">
                       {String(indice + 1).padStart(2, "0")}
@@ -447,11 +447,11 @@ export function OverviewTab({
               Ningún dispositivo registrado aún.
             </p>
           ) : (
-            <ol className="mt-4 space-y-3">
+            <ol className="filas-dim mt-4 space-y-3">
               {topDevices.map((device, indice) => (
                 <li
                   key={device.serial + indice}
-                  className="flex items-baseline justify-between gap-4 text-sm"
+                  className="fila-dim fila-dim-corta flex items-baseline justify-between gap-4 text-sm"
                 >
                   <span className="min-w-0 truncate font-mono text-xs">
                     {device.serial}

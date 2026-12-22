@@ -326,6 +326,83 @@
     font-weight: 600;
   }
 
+  /* — Dim siblings de tablas, solo escritorio: al señalar una
+       fila con el cursor o con el foco de teclado, esa fila se
+       queda a plena opacidad y marca su izquierda con la rayita
+       de acero de 2 px del indicador de pestaña activa; las
+       hermanas bajan al 60 % para seguir la fila sin perder la
+       lista. Sin señalamiento, todas normales y sin rayita.
+       Uso: contenedor .filas-dim y cada fila .fila-dim; en
+       tablas HTML la rayita vive en la primera celda
+       (.celda-rayita) porque el pseudoelemento de un <tr> no
+       se pinta de forma fiable. — */
+  @media (min-width: 48rem) {
+    .filas-dim > .fila-dim {
+      transition:
+        opacity 150ms ease-out,
+        background-color 150ms ease-out;
+    }
+    .filas-dim:has(> .fila-dim:is(:hover, :focus-within))
+      > .fila-dim:not(:hover):not(:focus-within) {
+      opacity: 0.6;
+    }
+    .fila-dim:not(tr) {
+      position: relative;
+    }
+    .fila-dim:not(tr)::before,
+    .fila-dim > .celda-rayita::before {
+      content: "";
+      pointer-events: none;
+      position: absolute;
+      left: -0.75rem;
+      top: 1rem;
+      bottom: 1rem;
+      width: 2px;
+      border-radius: 9999px;
+      background: var(--acero);
+      opacity: 0;
+      transform: scaleY(0.5);
+      transform-origin: center;
+      transition:
+        opacity 150ms ease-out,
+        transform 150ms ease-out;
+    }
+    /* Sin margen izquierdo (área con scroll que recorta): la
+       rayita va pegada al borde de la fila, que reserva su
+       hueco con relleno para no tapar el contenido. */
+    .fila-dim-dentro:not(tr)::before {
+      left: 0;
+    }
+    /* Filas bajas: la rayita se acorta para no tocar los filetes. */
+    .fila-dim-corta:not(tr)::before {
+      top: 0.5rem;
+      bottom: 0.5rem;
+    }
+    .fila-dim > .celda-rayita {
+      position: relative;
+    }
+    /* En tabla la rayita va en el borde izquierdo de la primera
+       celda, dentro de su relleno: el contenedor con scroll
+       horizontal recortaría una rayita en el margen. */
+    .fila-dim > .celda-rayita::before {
+      left: 0;
+      top: 0.5rem;
+      bottom: 0.5rem;
+    }
+    .fila-dim:is(:hover, :focus-within):not(tr)::before,
+    .fila-dim:is(:hover, :focus-within) > .celda-rayita::before {
+      opacity: 1;
+      transform: scaleY(1);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .filas-dim > .fila-dim,
+    .fila-dim:not(tr)::before,
+    .fila-dim > .celda-rayita::before {
+      transition: none;
+    }
+  }
+
   /* — Tarjetas: nada de saltos; solo el filete se oscurece — */
   .card-hover {
     transition:

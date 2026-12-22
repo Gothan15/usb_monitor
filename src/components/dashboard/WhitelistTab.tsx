@@ -4,6 +4,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -136,6 +137,16 @@ export function WhitelistTab({
   onBulkDelete,
 }: Readonly<Props>) {
   const [serialNumber, setSerialNumber] = useState("");
+  // Id del listbox de sugerencias para el combobox del serial.
+  const idSugerenciasSerial = useId();
+  const campoSerialRef = useRef<HTMLInputElement>(null);
+  // Al volver el foco al campo tras elegir o Escape, el onFocus no
+  // debe reabrir el menú que se acaba de cerrar.
+  const noReabrirSerialRef = useRef(false);
+  const volverAlCampoSerial = () => {
+    noReabrirSerialRef.current = true;
+    campoSerialRef.current?.focus();
+  };
   const [label, setLabel] = useState("");
   const [notes, setNotes] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
@@ -426,39 +437,80 @@ export function WhitelistTab({
                 conectado. Las filas son type="button" para no
                 enviar el formulario al elegir, y se elige en
                 onMouseDown porque el blur del campo cerraría el
-                menú antes de que el clic aterrice. */}
-            <div className="relative">
+                menú antes de que el clic aterrice; con teclado,
+                Tab entra en las sugerencias y Enter elige. */}
+            <div
+              className="relative"
+              onBlur={(event) => {
+                // El menú solo se cierra cuando el foco sale del
+                // conjunto campo+sugerencias: así Tab puede llegar
+                // a cada sugerencia sin que se desmonte antes.
+                if (!event.currentTarget.contains(event.relatedTarget)) {
+                  setMenuSerialAbierto(false);
+                }
+              }}
+            >
               <Input
+                ref={campoSerialRef}
                 value={serialNumber}
                 onChange={(event) => {
                   setSerialNumber(event.target.value);
                   setMenuSerialAbierto(true);
                 }}
                 onFocus={() => {
+                  if (noReabrirSerialRef.current) {
+                    noReabrirSerialRef.current = false;
+                    return;
+                  }
                   setMenuSerialAbierto(true);
                   void cargarConectados();
                 }}
-                onBlur={() => setMenuSerialAbierto(false)}
                 onKeyDown={(event) => {
                   if (event.key === "Escape") setMenuSerialAbierto(false);
                 }}
+                role="combobox"
+                aria-expanded={
+                  menuSerialAbierto && sugerenciasSerial.length > 0
+                }
+                aria-controls={idSugerenciasSerial}
+                aria-autocomplete="list"
                 placeholder="Ej. 1234-ABCD-5678"
                 required
                 className="h-11"
                 autoComplete="off"
               />
               {menuSerialAbierto && sugerenciasSerial.length > 0 && (
-                <div className="absolute inset-x-0 top-full z-50 mt-1 max-h-60 overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md">
+                <div
+                  id={idSugerenciasSerial}
+                  role="listbox"
+                  aria-label="Seriales conectados"
+                  className="absolute inset-x-0 top-full z-50 mt-1 max-h-60 overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md"
+                >
                   {sugerenciasSerial.map((c) => (
                     <button
                       key={c.serialNumber}
                       type="button"
+                      role="option"
+                      aria-selected={serialNumber === c.serialNumber}
                       onMouseDown={(event) => {
+                        // Con ratón se elige antes del blur, como antes.
                         event.preventDefault();
                         setSerialNumber(c.serialNumber);
                         setMenuSerialAbierto(false);
                       }}
-                      className="flex w-full items-center justify-between gap-3 rounded-sm px-2 py-1.5 text-left text-sm outline-hidden hover:bg-accent hover:text-accent-foreground"
+                      onClick={() => {
+                        // Enter y Espacio llegan aquí como clic nativo.
+                        setSerialNumber(c.serialNumber);
+                        setMenuSerialAbierto(false);
+                        volverAlCampoSerial();
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") {
+                          setMenuSerialAbierto(false);
+                          volverAlCampoSerial();
+                        }
+                      }}
+                      className="flex w-full items-center justify-between gap-3 rounded-sm px-2 py-1.5 text-left text-sm outline-hidden hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--acero)]/60"
                     >
                       <span className="font-mono text-xs">
                         {c.serialNumber}
@@ -643,7 +695,7 @@ export function WhitelistTab({
                 </TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody>
+            <TableBody className="filas-dim">
               {loading ? (
                 <TableRow>
                   <TableCell
@@ -668,11 +720,11 @@ export function WhitelistTab({
                   const isDeleting = deletingId === entry.id;
                   return (
                     <Fragment key={entry.id}>
-                      <TableRow>
+                      <TableRow className="fila-dim">
                         {/* Dispositivo: el alias como nombre, el
                             serial corto debajo y las notas como
                             línea menor si las hay. */}
-                        <TableCell>
+                        <TableCell className="celda-rayita">
                           <span className="flex items-center gap-2.5">
                             {onBulkDelete && (
                               <RowCheckbox

@@ -404,13 +404,13 @@ export function EventsTab({ events, loading, onClear, clearing }: Props) {
                       </TableHead>
                     </TableRow>
                   </TableHeader>
-                  <TableBody>
+                  <TableBody className="filas-dim">
                     {paginatedEvents.map((event) => {
                       const occurredAt = event.timestamp ?? event.createdAt;
                       const { tone } = classifyEvent(event);
                       return (
-                        <TableRow key={event.id}>
-                          <TableCell className="max-w-[140px]">
+                        <TableRow key={event.id} className="fila-dim">
+                          <TableCell className="celda-rayita max-w-[140px]">
                             <span className="block truncate font-display text-[0.95rem] font-bold" title={event.pcName}>
                               {event.pcName}
                             </span>

@@ -121,11 +121,11 @@ export const DeviceList = ({ userId }: DeviceListProps) => {
     }
 
     return (
-      <div className="border-t border-border">
+      <div className="filas-dim border-t border-border">
         {state.devices.map((device) => (
           <article
             key={device.id}
-            className="flex flex-col gap-3 border-b border-border py-5 md:flex-row md:items-start md:justify-between"
+            className="fila-dim flex flex-col gap-3 border-b border-border py-5 md:flex-row md:items-start md:justify-between"
           >
             <div className="flex items-start gap-3">
               <Usb className="mt-1 h-6 w-6 shrink-0 text-[var(--acero)]" />

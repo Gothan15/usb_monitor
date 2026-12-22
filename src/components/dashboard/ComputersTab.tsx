@@ -516,8 +516,15 @@ export function ComputersTab({ computers, loading, onDelete, onBulkDelete }: Pro
             />
           </div>
 
-          {/* ── La flota, como lista de registros ── */}
-          <ul className="mt-4 divide-y divide-border border-t border-border">
+          {/* ── La flota, como lista de registros ──
+              Dim siblings, solo escritorio: al señalar una fila
+              con el cursor o con el foco de teclado, esa fila se
+              queda a plena opacidad, marca su izquierda con la
+              rayita de acero y las hermanas bajan al 60 % para
+              seguirla sin perder la lista. Sin señalamiento,
+              todas normales y sin rayita. Clics, selección,
+              ordenación, tooltips y acciones quedan intactos. */}
+          <ul className="filas-dim mt-4 divide-y divide-border border-t border-border">
             {/* Cabecera de la tabla: las etiquetas se dicen una
                 sola vez aquí y cada fila alinea sus valores en
                 las mismas columnas, sin apilar dato sobre dato. */}
@@ -550,7 +557,7 @@ export function ComputersTab({ computers, loading, onDelete, onBulkDelete }: Pro
               return (
                 <li
                   key={computer.id}
-                  className={`relative flex flex-col gap-3 py-4 ${GRID} md:gap-y-0`}
+                  className={`fila-dim relative flex flex-col gap-3 py-4 ${GRID} md:gap-y-0`}
                 >
                   {onBulkDelete && (
                     <div>

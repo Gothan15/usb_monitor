@@ -215,11 +215,11 @@ export function UsbEnFila({ computer }: { computer: Computer }) {
           {/* Detalle completo: una línea por dispositivo con
               nombre, serial, capacidad y estado, dentro de la
               propia fila. */}
-          <ul className="divide-y divide-border/60">
+          <ul className="filas-dim divide-y divide-border/60">
             {dispositivos.map((d) => (
               <li
                 key={d.id}
-                className="flex flex-wrap items-center gap-x-4 gap-y-1.5 py-2.5"
+                className="fila-dim fila-dim-corta flex flex-wrap items-center gap-x-4 gap-y-1.5 py-2.5"
               >
                 <span className="flex min-w-0 items-center gap-2">
                   <span

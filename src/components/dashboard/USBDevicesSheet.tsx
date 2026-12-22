@@ -374,18 +374,18 @@ export function USBDevicesSheet({ computer, open, onOpenChange }: Props) {
                       No hay dispositivos conectados actualmente.
                     </p>
                   ) : (
-                    <div>
+                    <div className="filas-dim">
                       {connected.map((d, index) => (
                         <motion.article
                           key={d.id}
-                          initial={{ opacity: 0, y: 6 }}
-                          animate={{ opacity: 1, y: 0 }}
+                          initial={{ y: 6 }}
+                          animate={{ y: 0 }}
                           transition={{
                             duration: 0.35,
                             delay: index * 0.05,
                             ease: [0.22, 1, 0.36, 1],
                           }}
-                          className="border-b border-border/70 py-4 last:border-b-0"
+                          className="fila-dim border-b border-border/70 py-4 last:border-b-0"
                         >
                           <div className="flex items-baseline justify-between gap-3">
                             <p className="flex min-w-0 items-center gap-2.5">
@@ -487,18 +487,18 @@ export function USBDevicesSheet({ computer, open, onOpenChange }: Props) {
                       No hay registros en el rango seleccionado.
                     </p>
                   ) : (
-                    <div>
+                    <div className="filas-dim">
                       {history.map((d, index) => (
                         <motion.article
                           key={d.id}
-                          initial={{ opacity: 0, y: 6 }}
-                          animate={{ opacity: 1, y: 0 }}
+                          initial={{ y: 6 }}
+                          animate={{ y: 0 }}
                           transition={{
                             duration: 0.35,
                             delay: index * 0.05,
                             ease: [0.22, 1, 0.36, 1],
                           }}
-                          className="border-b border-border/70 py-4 last:border-b-0"
+                          className="fila-dim border-b border-border/70 py-4 last:border-b-0"
                         >
                           <div className="flex items-baseline justify-between gap-3">
                             <p className="flex min-w-0 items-center gap-2.5">
