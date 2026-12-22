@@ -423,7 +423,7 @@ export function NetworkScannerTab({ onRefreshComputers }: Props) {
           </p>
         ) : (
           <>
-            <ul className="divide-y divide-border">
+            <ul className="filas-dim divide-y divide-border">
               {results.map((result) => {
                 const status = result.healthStatus
                   ? result.healthStatus.toLowerCase()
@@ -434,7 +434,7 @@ export function NetworkScannerTab({ onRefreshComputers }: Props) {
                 return (
                   <li
                     key={result.ip}
-                    className="flex flex-col gap-5 py-5 transition-colors duration-150 lg:flex-row lg:items-center lg:gap-8"
+                    className="fila-dim fila-dim-dentro flex flex-col gap-5 py-5 transition-colors duration-150 md:pl-3 lg:flex-row lg:items-center lg:gap-8"
                   >
                     <div className="pt-1.5 lg:shrink-0">
                       {!serviceOk ? (

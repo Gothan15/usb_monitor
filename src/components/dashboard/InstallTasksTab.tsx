@@ -651,9 +651,9 @@ export function InstallTasksTab() {
                 </div>
               )}
 
-              <ul className="mt-3 divide-y divide-border/60 border-t border-border/60">
+              <ul className="filas-dim mt-3 divide-y divide-border/60 border-t border-border/60">
                 {tarea.targets.map((destino) => (
-                  <li key={destino.id} className="py-3">
+                  <li key={destino.id} className="fila-dim fila-dim-corta py-3">
                     <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                       <span className="font-medium text-foreground">
                         {destino.pcName}
@@ -753,11 +753,11 @@ export function InstallTasksTab() {
             </div>
           )}
 
-          <div className="space-y-8">
+          <div className="filas-dim space-y-8">
             {ordenes.map((orden) => (
               <article
                 key={orden.id}
-                className="border border-border/60 bg-muted/10 px-4 py-4"
+                className="fila-dim border border-border/60 bg-muted/10 px-4 py-4"
               >
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                   <p className="font-display text-lg font-bold text-foreground">

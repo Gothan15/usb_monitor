@@ -203,11 +203,11 @@ export const EventHistory = ({ userId }: EventHistoryProps) => {
             )}
             data-tour="user-history"
           >
-            <div className="border-t border-border">
+            <div className="filas-dim border-t border-border">
               {timeline.map((item) => (
                 <article
                   key={item.id}
-                  className="flex flex-col gap-2 border-b border-border py-4 md:flex-row md:items-start md:justify-between"
+                  className="fila-dim fila-dim-dentro flex flex-col gap-2 border-b border-border py-4 md:flex-row md:items-start md:justify-between md:pl-3"
                 >
                   <div className="flex items-start gap-3">
                     <span className="mt-0.5 text-[var(--acero)]">

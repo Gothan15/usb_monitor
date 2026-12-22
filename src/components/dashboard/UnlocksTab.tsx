@@ -268,11 +268,11 @@ export function UnlocksTab({ pcInicial = "" }: { pcInicial?: string }) {
               Umbral: {data?.silence.thresholdMinutes} min
             </span>
           </div>
-          <ul className="mt-3 divide-y divide-border border-y border-border">
+          <ul className="filas-dim mt-3 divide-y divide-border border-y border-border">
             {silentComputers.map((c) => (
               <li
                 key={c.id}
-                className="flex items-center justify-between py-3 text-sm"
+                className="fila-dim fila-dim-corta flex items-center justify-between py-3 text-sm"
               >
                 <span className="font-medium text-destructive">
                   {c.name}
@@ -315,10 +315,10 @@ export function UnlocksTab({ pcInicial = "" }: { pcInicial?: string }) {
                     <th className={thClass}>Evidencia</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-border">
+                <tbody className="filas-dim divide-y divide-border">
                   {data?.blockedNow.map((p) => (
-                    <tr key={p.id}>
-                      <td className={`${tdClass} font-medium`}>{p.pcName}</td>
+                    <tr key={p.id} className="fila-dim">
+                      <td className={`${tdClass} celda-rayita font-medium`}>{p.pcName}</td>
                       <td className={`${tdClass} font-mono`}>
                         {p.driveLetter ?? p.deviceLabel ?? "Sin unidad"}
                       </td>
@@ -389,11 +389,11 @@ export function UnlocksTab({ pcInicial = "" }: { pcInicial?: string }) {
               Ningún dispositivo desbloqueado sigue conectado.
             </p>
           ) : (
-            <ul className="divide-y divide-border">
+            <ul className="filas-dim divide-y divide-border">
               {data?.activeUnlocked.map((p) => (
                 <li
                   key={p.id}
-                  className="flex items-center justify-between py-3 text-sm"
+                  className="fila-dim fila-dim-corta flex items-center justify-between py-3 text-sm"
                 >
                   <span>
                     <span className="font-medium">{p.pcName}</span>
@@ -475,10 +475,10 @@ export function UnlocksTab({ pcInicial = "" }: { pcInicial?: string }) {
                 <th className={thClass}>Origen</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-border">
+            <tbody className="filas-dim divide-y divide-border">
               {data?.attempts.map((a) => (
-                <tr key={a.id}>
-                  <td className={`${tdClass} whitespace-nowrap tabular-nums`}>
+                <tr key={a.id} className="fila-dim">
+                  <td className={`${tdClass} celda-rayita whitespace-nowrap tabular-nums`}>
                     {fmt(a.createdAt)}
                   </td>
                   <td className={`${tdClass} font-medium`}>{a.pcName}</td>
@@ -558,10 +558,10 @@ export function UnlocksTab({ pcInicial = "" }: { pcInicial?: string }) {
                     <th className={thClass}>Evidencia</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-border">
+                <tbody className="filas-dim divide-y divide-border">
                   {data?.history.map((p) => (
-                    <tr key={p.id}>
-                      <td className={`${tdClass} font-medium`}>{p.pcName}</td>
+                    <tr key={p.id} className="fila-dim">
+                      <td className={`${tdClass} celda-rayita font-medium`}>{p.pcName}</td>
                       <td className={`${tdClass} font-mono`}>
                         {p.driveLetter ?? p.deviceLabel ?? "Sin unidad"}
                       </td>

@@ -305,12 +305,12 @@ function UsersTabComponent({ onSummaryChange, computers = [] }: UsersTabProps) {
                 scale: isSearching ? 0.995 : 1,
               }}
               transition={{ duration: 0.25, ease: "easeInOut" }}
-              className="mt-4 divide-y divide-border border-t border-border"
+              className="filas-dim mt-4 divide-y divide-border border-t border-border"
             >
               {sortedData.map((user) => (
                 <li
                   key={user.id}
-                  className="flex flex-col gap-5 py-5 lg:flex-row lg:items-center lg:gap-8"
+                  className="fila-dim flex flex-col gap-5 py-5 lg:flex-row lg:items-center lg:gap-8"
                 >
                   <div className="pt-1.5 lg:shrink-0">
                     <RowCheckbox
